@@ -339,10 +339,12 @@ for (let i = 0; i < TOTAL_DAYS; i++) {
   currentWeight = 73.2 - weightProgress * 1.9 + randomGaussian(0, 0.15);
   const weight = Number(currentWeight.toFixed(1));
 
-  // VO2 Max slow trend: starts ~51.2, reaches ~54.6 with slight local fluctuation
-  baseVO2Max += (dayTrainingLoad > 60 ? 0.025 : -0.01) * (1 / 7);
-  baseVO2Max = clamp(baseVO2Max, 50.5, 55.5);
-  const vo2Max = Number((baseVO2Max + randomGaussian(0, 0.08)).toFixed(1));
+  // VO2 Max slow trend: gains ~1.8-2.4 points over 180 days tied to training load
+  const loadIncrement = (dayTrainingLoad / 100) * 0.022;
+  const decay = 0.005;
+  baseVO2Max += loadIncrement - decay;
+  baseVO2Max = clamp(baseVO2Max, 51.0, 56.0);
+  const vo2Max = Number((baseVO2Max + randomGaussian(0, 0.05)).toFixed(1));
 
   const totalCalories = 1950 + dayActiveCalories;
 
