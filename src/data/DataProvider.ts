@@ -1,4 +1,4 @@
-import { DailyMetric, Activity } from './types';
+import type { DailyMetric, Activity } from './types';
 
 export interface DataProvider {
   getDailyMetrics(startDate?: string, endDate?: string): Promise<DailyMetric[]>;
