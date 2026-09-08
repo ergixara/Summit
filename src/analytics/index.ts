@@ -3,8 +3,8 @@
  * Performance metrics, load calculations, and trend analysis.
  */
 
-import { Activity, DailyMetric } from '../data/types';
-import {
+import type { Activity, DailyMetric } from '../data/types';
+import type {
   TrainingLoadResult,
   SleepTrendResult,
   HRVTrendResult,

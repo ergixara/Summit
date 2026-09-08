@@ -1,5 +1,5 @@
-import { DataProvider } from './DataProvider';
-import { DailyMetric, Activity } from './types';
+import type { DataProvider } from './DataProvider';
+import type { DailyMetric, Activity } from './types';
 import dailyMetricsData from './demo/daily-metrics.json';
 import activitiesData from './demo/activities.json';
 

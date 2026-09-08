@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { DemoDataProvider } from '../data/DemoDataProvider';
-import { Activity, DailyMetric } from '../data/types';
+import type { Activity, DailyMetric } from '../data/types';
 import {
   calculateTrainingLoad,
   calculateRecoveryTrend,

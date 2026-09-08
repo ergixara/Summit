@@ -1,4 +1,4 @@
-import { Activity, DailyMetric } from '../data/types';
+import type { Activity, DailyMetric } from '../data/types';
 
 export interface TrainingLoadResult {
   acuteLoad: number;
