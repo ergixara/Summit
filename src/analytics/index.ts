@@ -347,8 +347,8 @@ export function generateWeeklyReview(
   const totalHRDuration = runningActivities.reduce((sum, a) => sum + (a.avgHeartRate * a.durationSeconds), 0);
   const avgHeartRate = totalDurationSeconds > 0 ? totalHRDuration / totalDurationSeconds : 0;
 
-  const hardSessionsCount = weeklyActivities.filter(a => a.avgHeartRate >= 152).length;
-  const easySessionsCount = weeklyActivities.filter(a => a.avgHeartRate < 152).length;
+  const hardSessionsCount = runningActivities.filter(a => a.avgHeartRate >= 152).length;
+  const easySessionsCount = runningActivities.filter(a => a.avgHeartRate < 152).length;
 
   const trainingLoad = weeklyActivities.reduce((sum, a) => sum + a.trainingLoad, 0);
 
