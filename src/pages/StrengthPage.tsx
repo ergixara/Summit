@@ -5,6 +5,7 @@ import { MetricCard } from '../components/MetricCard';
 import { PeriodSelector } from '../components/PeriodSelector';
 import { StrengthFrequencyChart } from '../components/StrengthFrequencyChart';
 import { StrengthSessionList } from '../components/StrengthSessionList';
+import { StrengthSessionDetails } from '../components/StrengthSessionDetails';
 
 export const StrengthPage: React.FC = () => {
   const [period, setPeriod] = useState<'30D' | '90D' | '6M' | 'ALL'>('90D');
@@ -99,6 +100,8 @@ export const StrengthPage: React.FC = () => {
     );
   }
 
+  const [selectedActivity, setSelectedActivity] = useState<Activity | null>(null);
+
   return (
     <div className="space-y-4">
       <div>
@@ -159,8 +162,19 @@ export const StrengthPage: React.FC = () => {
             Recent Strength Sessions
           </span>
         </div>
-        <StrengthSessionList activities={activities} />
+        <StrengthSessionList
+          activities={activities}
+          onActivitySelect={setSelectedActivity}
+        />
       </div>
+
+      {/* Session Details Modal */}
+      {selectedActivity && (
+        <StrengthSessionDetails
+          activity={selectedActivity}
+          onClose={() => setSelectedActivity(null)}
+        />
+      )}
     </div>
   );
 };

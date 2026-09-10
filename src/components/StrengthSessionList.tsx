@@ -3,6 +3,7 @@ import type { Activity } from '../data/types';
 
 interface StrengthSessionListProps {
   activities: Activity[];
+  onActivitySelect: (activity: Activity) => void;
 }
 
 export const StrengthSessionList: React.FC<StrengthSessionListProps> = ({ activities }) => {
@@ -22,7 +23,11 @@ export const StrengthSessionList: React.FC<StrengthSessionListProps> = ({ activi
         </thead>
         <tbody>
           {sortedActivities.map((activity) => (
-            <tr key={activity.id} className="text-xs font-mono text-zinc-300 border-b border-zinc-800/50 hover:bg-zinc-800/30">
+            <tr
+              key={activity.id}
+              className="text-xs font-mono text-zinc-300 border-b border-zinc-800/50 hover:bg-zinc-800/30 cursor-pointer"
+              onClick={() => onActivitySelect(activity)}
+            >
               <td className="py-2 px-3">{new Date(activity.date).toLocaleDateString()}</td>
               <td className="py-2 px-3">{Math.floor(activity.durationSeconds / 60)} min</td>
               <td className="py-2 px-3">{Math.round(activity.calories)} kcal</td>
