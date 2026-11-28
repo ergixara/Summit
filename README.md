@@ -19,6 +19,10 @@ npm run analyze  # re-run post-processing on everything stored
 
 Without any configuration Summit opens on demo data (synthetic, clearly labelled). As soon as the database holds personal data it shows that instead; you can switch either way in Settings.
 
+## Hosting it on another computer
+
+To run Summit always-on (for example on an old laptop with EndeavourOS) and open it from your phone and PC through Tailscale with a password, see [deploy/README.md](deploy/README.md).
+
 ## Configuration
 
 Copy `.env.example` to `.env` and fill in what you have. `.env` is git-ignored, read only by the server, and never reaches the browser.

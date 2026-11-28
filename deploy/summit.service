@@ -1,0 +1,17 @@
+[Unit]
+Description=Summit running-performance server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@ROOT@
+ExecStart=@NODE@ server/main.ts
+Restart=always
+RestartSec=5
+Environment=NODE_ENV=production
+# The data folder holds personal health data: keep new files private.
+UMask=0077
+
+[Install]
+WantedBy=default.target

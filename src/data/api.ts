@@ -50,6 +50,8 @@ export async function api<T>(
   if (!response.headers.get("content-type")?.includes("application/json"))
     throw new ApiError(response.status, OFFLINE);
   const body = await response.json();
+  // A remote session expired or was signed out: show the login form.
+  if (response.status === 401 && path !== "/api/login") window.dispatchEvent(new Event("summit:login-required"));
   if (!response.ok)
     throw new ApiError(response.status, typeof body?.error === "string" ? body.error : "The request failed.");
   return body as T;
@@ -66,6 +68,9 @@ export interface ReportSummary {
   negatives: number;
   hrResidual: number | null;
 }
+export const getSession = () => api<{ loginRequired: boolean; authenticated: boolean }>("/api/session", { timeoutMs: 6000 });
+export const login = (password: string) => api<{ authenticated: boolean }>("/api/login", { body: { password } });
+export const logout = () => api<{ authenticated: boolean }>("/api/logout", { body: {} });
 export const getStatus = () => api<SummitStatus>("/api/status", { timeoutMs: 6000 });
 export const getPersonalData = () => api<PersonalData>("/api/data", { timeoutMs: 30000 });
 export const getActivityDetail = (id: string) =>

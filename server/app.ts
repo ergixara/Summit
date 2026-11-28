@@ -8,6 +8,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import type { PersonalData, PlanDraft, SummitStatus } from "../src/data/types.ts";
 import { API_VERSION, PLAN_STATUSES, WORKOUT_TYPES } from "../src/data/types.ts";
+import { Auth } from "./auth.ts";
 import { Coach } from "./coach.ts";
 import { todayIn, type Config } from "./config.ts";
 import { openDatabase, Store } from "./db.ts";
@@ -114,6 +115,7 @@ export function createSummit(config: Config, overrides: { fetch?: typeof fetch; 
   // The server entry point listens first and analyses afterwards (see main.ts), so the API is reachable immediately.
   if (overrides.analyseOnStart !== false) analyse();
   const coach = new Coach(store, config.anthropicApiKey, config.coachModel);
+  const auth = new Auth({ allowedHosts: config.allowedHosts, passwordHash: config.passwordHash, dataDir: config.dataDir });
   const dist = path.join(config.root, "dist");
   const allowedPorts = new Set([String(config.port), "5173", "4173"]);
 
@@ -128,21 +130,35 @@ export function createSummit(config: Config, overrides: { fetch?: typeof fetch; 
 
   const personalData = (from?: string, to?: string): PersonalData => loadPersonalData(store, from, to);
 
-  function guard(req: IncomingMessage) {
-    const remote = req.socket.remoteAddress ?? "";
-    const [host, port = "80"] = (req.headers.host ?? "").split(":");
-    const local = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(remote) && ["127.0.0.1", "localhost"].includes(host) && allowedPorts.has(port);
+  /**
+   * Requests must arrive on loopback: from this computer, or forwarded by
+   * `tailscale serve` for a host listed in SUMMIT_ALLOWED_HOSTS. Returns whether
+   * the request came through such a remote host (which then needs a login).
+   */
+  function guard(req: IncomingMessage): { remote: boolean } {
+    const peer = req.socket.remoteAddress ?? "";
+    const [host, port = "80"] = (req.headers.host ?? "").toLowerCase().split(":");
+    const loopback = ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(peer);
+    // A reverse proxy (tailscale serve) may keep the tailnet Host or rewrite it to 127.0.0.1:<port>;
+    // either way it is treated as remote. Tailscale strips spoofed copies of its identity headers.
+    const forwardedHost = String(req.headers["x-forwarded-host"] ?? "").split(",")[0].trim().toLowerCase().split(":")[0];
+    const proxied = ["x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "forwarded", "tailscale-user-login", "tailscale-user-name"].some((h) => req.headers[h] !== undefined);
+    // With remote access on, only http://localhost counts as this computer: 127.0.0.1 is where the proxy forwards to.
+    const localHost = allowedPorts.has(port) && (host === "localhost" || (host === "127.0.0.1" && !auth.remoteMode)) && !proxied;
+    const remote = auth.isRemoteHost(host) || (!!forwardedHost && auth.isRemoteHost(forwardedHost)) || proxied || (auth.remoteMode && host === "127.0.0.1" && allowedPorts.has(port));
+    if (remote && !auth.remoteMode) throw new HttpError(403, "Remote access is not set up. Run deploy/setup-endeavouros.sh or npm run set-password.");
     const origin = req.headers.origin;
     let sameOrigin = true;
     if (origin) {
       try {
         const url = new URL(origin);
-        sameOrigin = ["127.0.0.1", "localhost"].includes(url.hostname) && allowedPorts.has(url.port || "80");
+        sameOrigin = (auth.isRemoteHost(url.hostname) && url.protocol === "https:") || (["127.0.0.1", "localhost"].includes(url.hostname) && allowedPorts.has(url.port || "80"));
       } catch {
         sameOrigin = false;
       }
     }
-    if (!local || !sameOrigin || req.headers["sec-fetch-site"] === "cross-site") throw new HttpError(403, "Summit's data is available only on this computer.");
+    if (!loopback || !(localHost || remote) || !sameOrigin || req.headers["sec-fetch-site"] === "cross-site") throw new HttpError(403, "Summit's data is available only on this computer and your own devices.");
+    return { remote };
   }
 
   async function readBody(req: IncomingMessage, limit: number): Promise<string> {
@@ -363,7 +379,21 @@ export function createSummit(config: Config, overrides: { fetch?: typeof fetch; 
       res.end(text);
     };
     try {
-      guard(req);
+      const { remote } = guard(req);
+      const route = `${req.method} ${url.pathname.replace(/\/+$/, "")}`;
+      if (route === "GET /api/session") return send(200, { loginRequired: remote, authenticated: !remote || auth.authenticated(req) });
+      if (route === "POST /api/login") {
+        const body = await json(req);
+        const result = auth.login(body.password, remote);
+        if (!result.ok) return send(result.status, { error: result.status === 429 ? "Too many attempts. Wait 15 minutes." : "Wrong password." });
+        res.setHeader("Set-Cookie", result.cookie);
+        return send(200, { authenticated: true });
+      }
+      if (route === "POST /api/logout") {
+        res.setHeader("Set-Cookie", auth.logoutCookie(remote));
+        return send(200, { authenticated: false });
+      }
+      if (remote && url.pathname.startsWith("/api/") && !auth.authenticated(req)) return send(401, { error: "Log in to Summit." });
       if (url.pathname.startsWith("/api/")) {
         const result = await api(req, url);
         send(result.status, result.body);

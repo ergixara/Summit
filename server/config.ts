@@ -31,6 +31,10 @@ export interface Config {
   autoSyncHours: number;
   /** Milliseconds between Garmin requests. */
   requestPause: number;
+  /** Host names (e.g. a Tailscale name) other devices may use; requests through them need a login. */
+  allowedHosts: string[];
+  /** scrypt hash of the login password (`npm run set-password`). */
+  passwordHash: string;
 }
 
 export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -57,6 +61,8 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): Config {
     timezone: (env.SUMMIT_TIMEZONE ?? "").trim(),
     autoSyncHours: Number.isFinite(hours) && hours >= 0 ? hours : 6,
     requestPause: Number(env.SUMMIT_REQUEST_PAUSE_MS ?? 350) || 0,
+    allowedHosts: (env.SUMMIT_ALLOWED_HOSTS ?? "").split(",").map((h) => h.trim()).filter(Boolean),
+    passwordHash: (env.SUMMIT_PASSWORD_HASH ?? "").trim(),
   };
 }
 

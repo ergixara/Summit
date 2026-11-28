@@ -14,6 +14,7 @@
     "test": "node --import ./scripts/test-loader.mjs --test scripts/analytics.test.ts scripts/coaching.test.ts && node --test scripts/server.test.ts",
     "generate:demo": "node scripts/generate-demo-data.js",
     "backup": "node scripts/backup.mjs",
+    "set-password": "node scripts/set-password.mjs",
     "sync": "node server/cli.ts sync",
     "analyze": "node server/cli.ts analyze all"
   },

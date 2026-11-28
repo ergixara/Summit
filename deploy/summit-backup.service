@@ -1,0 +1,8 @@
+[Unit]
+Description=Summit database backup (keeps the newest 14)
+
+[Service]
+Type=oneshot
+WorkingDirectory=@ROOT@
+ExecStart=@NODE@ scripts/backup.mjs
+UMask=0077

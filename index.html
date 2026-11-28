@@ -8,13 +8,13 @@
       name="description"
       content="Summit sports analytics — training, recovery, and daily health in one place."
     />
-    <meta name="theme-color" content="#f6f7ed" />
+    <meta name="theme-color" content="#0a0a0f" />
     <script>
       try {
         document.documentElement.dataset.theme =
-          localStorage.getItem("summit.theme.v1") === "dark" ? "dark" : "light";
+          localStorage.getItem("summit.theme.v2") === "light" ? "light" : "dark";
       } catch {
-        /* Default to light. */
+        document.documentElement.dataset.theme = "dark";
       }
     </script>
     <title>Summit</title>

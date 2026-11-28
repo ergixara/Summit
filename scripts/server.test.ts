@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -13,6 +13,7 @@ import test from "node:test";
 import { deflateRawSync } from "node:zlib";
 import { Encoder, Profile } from "@garmin/fitsdk";
 import { createSummit, validatePlan } from "../server/app.ts";
+import { Auth, hashPassword, verifyPassword } from "../server/auth.ts";
 import { readConfig } from "../server/config.ts";
 import { openDatabase, SCHEMA_VERSION, Store } from "../server/db.ts";
 import { GarminClient, GarminError, TOKEN_PATH } from "../server/garmin/client.ts";
@@ -412,5 +413,69 @@ test("the Garmin client keeps its default fetch when the option is passed as und
     assert.equal(called, 1);
   } finally {
     globalThis.fetch = original;
+  }
+});
+
+test("other devices reach Summit only through an allowed host, with a password", async () => {
+  const hash = hashPassword("correct horse battery");
+  assert.ok(verifyPassword("correct horse battery", hash) && !verifyPassword("wrong", hash));
+  assert.throws(() => new Auth({ allowedHosts: ["laptop.tail1.ts.net"], passwordHash: "", dataDir: mkdtempSync(path.join(tmpdir(), "summit-auth-")) }), /password/, "no remote access without a password");
+
+  const probe = createServer();
+  await new Promise<void>((resolve) => probe.listen(0, "127.0.0.1", resolve));
+  const port = (probe.address() as AddressInfo).port;
+  await new Promise((resolve) => probe.close(resolve));
+  const start = async (env: Record<string, string>) => {
+    const summit = createSummit(workspace({ SUMMIT_PORT: String(port), ...env }), { analyseOnStart: false });
+    const server = createServer((req, res) => void summit.handle(req, res));
+    await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
+    // node:http, because fetch does not let a caller set the Host header.
+    const call = (method: string, route: string, headers: Record<string, string> = {}, body?: unknown) =>
+      new Promise<{ status: number; cookie: string | null; body: unknown }>((resolve, reject) => {
+        const data = body ? JSON.stringify(body) : undefined;
+        const req = request({ host: "127.0.0.1", port, path: route, method, agent: false, headers: { Host: `127.0.0.1:${port}`, ...(data ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data) } : {}), ...headers } }, (res) => {
+          let text = "";
+          res.on("data", (c) => (text += c));
+          res.on("end", () => resolve({ status: res.statusCode ?? 0, cookie: (res.headers["set-cookie"] ?? [])[0] ?? null, body: text ? JSON.parse(text) : null }));
+        });
+        req.on("error", reject);
+        req.end(data);
+      });
+    return { call, close: async () => { await new Promise((r) => server.close(r)); summit.close(); } };
+  };
+  const TS = "laptop.tail1.ts.net";
+  const local = { Host: `localhost:${port}` };
+
+  // Remote access not set up: proxied or foreign-host requests are refused.
+  const off = await start({});
+  try {
+    assert.equal((await off.call("GET", "/api/status", local)).status, 200);
+    assert.equal((await off.call("GET", "/api/status", { Host: TS })).status, 403);
+    assert.equal((await off.call("GET", "/api/status", { ...local, "X-Forwarded-For": "100.64.0.2" })).status, 403);
+  } finally {
+    await off.close();
+  }
+
+  const on = await start({ SUMMIT_ALLOWED_HOSTS: TS, SUMMIT_PASSWORD_HASH: hash });
+  try {
+    assert.equal((await on.call("GET", "/api/status", local)).status, 200, "this computer needs no login");
+    assert.equal((await on.call("GET", "/api/status", { Host: TS })).status, 401);
+    assert.deepEqual((await on.call("GET", "/api/session", { Host: TS })).body, { loginRequired: true, authenticated: false });
+    // Whatever Host the proxy sends, a forwarded request needs a login.
+    assert.equal((await on.call("GET", "/api/data", { Host: `127.0.0.1:${port}` })).status, 401, "127.0.0.1 is the proxy target");
+    assert.equal((await on.call("GET", "/api/data", { ...local, "Tailscale-User-Login": "me@example.com" })).status, 401);
+    assert.equal((await on.call("GET", "/api/status", { Host: TS, Origin: "https://evil.example" })).status, 403);
+    assert.equal((await on.call("POST", "/api/login", { Host: TS }, { password: "wrong" })).status, 401);
+    const ok = await on.call("POST", "/api/login", { Host: TS, Origin: `https://${TS}` }, { password: "correct horse battery" });
+    assert.equal(ok.status, 200);
+    assert.match(ok.cookie ?? "", /HttpOnly; SameSite=Strict; Max-Age=\d+; Secure/);
+    const cookie = ok.cookie!.split(";")[0];
+    assert.equal((await on.call("GET", "/api/status", { Host: TS, Cookie: cookie })).status, 200);
+    assert.equal((await on.call("GET", "/api/status", { Host: `127.0.0.1:${port}`, "X-Forwarded-Host": TS, Cookie: cookie })).status, 200);
+    assert.equal((await on.call("GET", "/api/status", { Host: TS, Cookie: cookie.replace(/.$/, "0") })).status, 401, "a tampered cookie is rejected");
+    for (let i = 0; i < 10; i++) await on.call("POST", "/api/login", { Host: TS }, { password: "nope" });
+    assert.equal((await on.call("POST", "/api/login", { Host: TS }, { password: "correct horse battery" })).status, 429, "guessing is rate limited");
+  } finally {
+    await on.close();
   }
 });
