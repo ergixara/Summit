@@ -1,42 +1,44 @@
-import React from 'react';
-import { BrowserRouter, Routes, Route } from 'react-router-dom';
-import { Layout } from './components/Layout';
-import { DashboardPage } from './pages/DashboardPage';
-import { ActivitiesPage } from './pages/ActivitiesPage';
-import { TrainingPage } from './pages/TrainingPage';
-import { RecoveryPage } from './pages/RecoveryPage';
-import { SleepPage } from './pages/SleepPage';
-import { HealthPage } from './pages/HealthPage';
-import { RunningPage } from './pages/RunningPage';
-import { StrengthPage } from './pages/StrengthPage';
-import { HabitsPage } from './pages/HabitsPage';
-import { CalendarPage } from './pages/CalendarPage';
-import { AnalyticsPage } from './pages/AnalyticsPage';
-import { ReportsPage } from './pages/ReportsPage';
-import { SettingsPage } from './pages/SettingsPage';
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { Layout } from "./components/Layout";
+import { NotFoundPage } from "./components/PageUI";
+import { ActivitiesPage } from "./pages/ActivitiesPage";
+import { ActivityPage } from "./pages/ActivityPage";
+import { CalendarPage } from "./pages/CalendarPage";
+import { CoachPage } from "./pages/CoachPage";
+import { MarathonPage } from "./pages/MarathonPage";
+import { OverviewPage } from "./pages/OverviewPage";
+import { PerformanceLabPage } from "./pages/PerformanceLabPage";
+import { RecoveryPage } from "./pages/RecoveryPage";
+import { SettingsPage } from "./pages/SettingsPage";
+import { StrengthPage } from "./pages/StrengthPage";
 
-export const App: React.FC = () => {
+// Earlier Summit URLs that now live in one of the consolidated views.
+const MOVED: Record<string, string> = {
+  lab: "/performance", running: "/performance", training: "/performance", analytics: "/performance",
+  improve: "/", dashboard: "/", habits: "/", reports: "/",
+  calendar: "/plan", sleep: "/recovery", health: "/recovery",
+};
+
+export function App() {
   return (
     <BrowserRouter>
       <Routes>
         <Route path="/" element={<Layout />}>
-          <Route index element={<DashboardPage />} />
+          <Route index element={<OverviewPage />} />
           <Route path="activities" element={<ActivitiesPage />} />
-          <Route path="training" element={<TrainingPage />} />
+          <Route path="activities/:id" element={<ActivityPage />} />
+          <Route path="performance" element={<PerformanceLabPage />} />
           <Route path="recovery" element={<RecoveryPage />} />
-          <Route path="sleep" element={<SleepPage />} />
-          <Route path="health" element={<HealthPage />} />
-          <Route path="running" element={<RunningPage />} />
+          <Route path="marathon" element={<MarathonPage />} />
+          <Route path="plan" element={<CalendarPage />} />
           <Route path="strength" element={<StrengthPage />} />
-          <Route path="habits" element={<HabitsPage />} />
-          <Route path="calendar" element={<CalendarPage />} />
-          <Route path="analytics" element={<AnalyticsPage />} />
-          <Route path="reports" element={<ReportsPage />} />
+          <Route path="coach" element={<CoachPage />} />
           <Route path="settings" element={<SettingsPage />} />
+          {Object.entries(MOVED).map(([from, to]) => <Route key={from} path={from} element={<Navigate to={to} replace />} />)}
+          <Route path="*" element={<NotFoundPage />} />
         </Route>
       </Routes>
     </BrowserRouter>
   );
-};
-
+}
 export default App;

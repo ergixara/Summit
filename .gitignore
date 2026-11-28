@@ -11,6 +11,15 @@ node_modules
 dist
 dist-ssr
 *.local
+.env
+.env.*
+!.env.example
+.summit/
+.venv/
+__pycache__/
+*.pyc
+.agent-browser/
+artifacts/
 
 # Editor directories and files
 .vscode/*

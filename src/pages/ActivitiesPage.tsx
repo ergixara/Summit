@@ -1,138 +1,73 @@
-import React, { useEffect, useState, useMemo } from 'react';
-import { DemoDataProvider } from '../data/DemoDataProvider';
-import type { Activity } from '../data/types';
-import { MetricCard } from '../components/MetricCard';
-import { ActivityRow } from '../components/ActivityRow';
-import { WeeklyDistanceChart } from '../components/WeeklyDistanceChart';
+import { useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { KIND_LABEL } from "../analytics/running";
+import { Chart } from "../components/Chart";
+import { DataState, RangeControl, Section } from "../components/PageUI";
+import type { Activity } from "../data/types";
+import { formatDuration, formatPace } from "../lib/dates";
+import { earliestDate, inRange, useRange } from "../lib/range";
+import { useAnalysis } from "../lib/useAnalysis";
 
-const dataProvider = new DemoDataProvider();
+const TYPES: (Activity["type"] | "all")[] = ["all", "running", "strength", "cycling", "walking", "other"];
 
-export const ActivitiesPage: React.FC = () => {
-  const [activities, setActivities] = useState<Activity[]>([]);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    const fetchData = async () => {
-      try {
-        const data = await dataProvider.getActivities();
-        setActivities(data);
-      } catch (error) {
-        console.error('Failed to fetch activities:', error);
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchData();
-  }, []);
-
-  const stats = useMemo(() => {
-    if (activities.length === 0) return null;
-
-    const totalDistance = activities.reduce((acc, a) => acc + a.distanceKm, 0);
-    const totalSeconds = activities.reduce((acc, a) => acc + a.durationSeconds, 0);
-    const dates = activities.map(a => a.date).sort();
-    
-    const totalHours = Math.floor(totalSeconds / 3600);
-    const totalMins = Math.floor((totalSeconds % 3600) / 60);
-
-    return {
-      count: activities.length,
-      distance: totalDistance.toFixed(1),
-      duration: `${totalHours}h ${totalMins}m`,
-      range: `${dates[0]} to ${dates[dates.length - 1]}`
-    };
-  }, [activities]);
-
-  const weeklyData = useMemo(() => {
-    if (activities.length === 0) return [];
-
-    // Get last 12 weeks
-    const now = new Date();
-    const weeks = [];
-    for (let i = 11; i >= 0; i--) {
-      const d = new Date(now);
-      d.setDate(d.getDate() - (i * 7));
-      // Get start of week (Monday)
-      const day = d.getDay();
-      const diff = d.getDate() - day + (day === 0 ? -6 : 1);
-      const startOfWeek = new Date(d.setDate(diff));
-      weeks.push({
-        start: startOfWeek.toISOString().split('T')[0],
-        distance: 0
-      });
-    }
-
-    activities.forEach(a => {
-      const activityDate = a.date;
-      const weekIndex = weeks.findIndex((w, i) => {
-        const nextWeekStart = weeks[i + 1]?.start || '9999-99-99';
-        return activityDate >= w.start && activityDate < nextWeekStart;
-      });
-      if (weekIndex !== -1) {
-        weeks[weekIndex].distance += a.distanceKm;
-      }
-    });
-
-    return weeks.map(w => ({ week: w.start, distance: w.distance }));
-  }, [activities]);
-
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center h-64 text-zinc-500 font-mono text-xs">
-        LOADING ACTIVITIES...
-      </div>
-    );
-  }
-
+export function ActivitiesPage() {
+  const { data, analysis } = useAnalysis();
+  const navigate = useNavigate();
+  const [type, setType] = useState<Activity["type"] | "all">("running");
+  const [query, setQuery] = useState("");
+  const [kind, setKind] = useState("all");
+  const end = analysis?.end ?? "";
+  const { range, state, setState } = useRange(earliestDate(data.activities), end, "all");
+  const kinds = useMemo(() => new Map(analysis?.runs.map((r) => [r.run.id, r]) ?? []), [analysis]);
+  const rows = inRange(data.activities, range).filter((a) => (type === "all" || a.type === type) && a.title.toLowerCase().includes(query.toLowerCase()) && (kind === "all" || kinds.get(a.id)?.kind === kind));
+  const runs = rows.filter((a) => a.type === "running" && kinds.has(a.id)).sort((a, b) => a.date.localeCompare(b.date));
+  const totalKm = rows.reduce((s, a) => s + (a.distanceKm ?? 0), 0);
+  const totalTime = rows.reduce((s, a) => s + (a.durationSeconds ?? 0), 0);
+  const open = (id: string) => navigate(`/activities/${encodeURIComponent(id)}`);
   return (
-    <div className="space-y-6">
-      <div className="flex justify-between items-end">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight text-zinc-100">Activities</h1>
-          <p className="text-xs text-zinc-400 mt-1 font-mono">WORKOUT & ACTIVITY LOGS</p>
-        </div>
-        {stats && (
-          <div className="text-right">
-            <div className="text-[10px] text-zinc-500 font-mono uppercase">Data Range</div>
-            <div className="text-xs text-zinc-300 font-mono">{stats.range}</div>
-          </div>
-        )}
+    <div className="page">
+      <h1>Activities <small>{rows.length} shown · {totalKm.toFixed(0)} km · {formatDuration(totalTime)}</small></h1>
+      <div className="filters">
+        <RangeControl state={state} onChange={setState} range={range} />
+        <select aria-label="Activity type" value={type} onChange={(e) => setType(e.target.value as typeof type)}>{TYPES.map((t) => <option key={t} value={t}>{t === "all" ? "All types" : t}</option>)}</select>
+        <select aria-label="Run type" value={kind} onChange={(e) => setKind(e.target.value)} disabled={type !== "running"}><option value="all">All run types</option>{Object.entries(KIND_LABEL).map(([k, label]) => <option key={k} value={k}>{label}</option>)}</select>
+        <input type="search" placeholder="Search titles" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search activities" />
       </div>
-
-      {activities.length === 0 ? (
-        <div className="p-8 rounded border border-zinc-800 bg-zinc-900/50 flex items-center justify-center text-zinc-500 font-mono text-xs">
-          NO ACTIVITIES FOUND
-        </div>
-      ) : (
-        <>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <MetricCard title="Total Activities" value={stats?.count || 0} />
-            <MetricCard title="Total Distance" value={stats?.distance || 0} unit="KM" />
-            <MetricCard title="Total Time" value={stats?.duration || '0h 0m'} />
-          </div>
-
-          <WeeklyDistanceChart data={weeklyData} />
-
-          <div className="rounded border border-zinc-800 bg-zinc-900/50 overflow-hidden">
-            <div className="flex items-center gap-4 p-3 border-b border-zinc-800 bg-zinc-800/20 text-[10px] font-mono text-zinc-500 uppercase tracking-wider">
-              <div className="w-4 flex-shrink-0" />
-              <div className="w-20 flex-shrink-0">Date</div>
-              <div className="w-24 flex-shrink-0">Type</div>
-              <div className="flex-grow">Activity</div>
-              <div className="w-20 text-right">Dist</div>
-              <div className="w-20 text-right">Time</div>
-              <div className="w-16 text-right">Pace</div>
-              <div className="w-16 text-right">HR</div>
-              <div className="w-8 text-center">Int</div>
-            </div>
-            <div className="divide-y divide-zinc-800">
-              {activities.map(activity => (
-                <ActivityRow key={activity.id} activity={activity} />
-              ))}
-            </div>
-          </div>
-        </>
+      <DataState {...data} empty={!data.activities.length} />
+      {runs.length > 2 && (
+        <Section title="Heart rate against expected, every run" note="Below zero: lower heart rate than your recent runs predict for that speed (fitter, or easier conditions). Easy-to-steady runs only. Click a point to open the run.">
+          <Chart label="Heart rate versus expected for each run" height={170} zoomable onSelect={open} yFormat={(v) => `${v > 0 ? "+" : ""}${v.toFixed(0)} bpm`} bands={[{ from: -2, to: 2 }]}
+            series={[{ name: "Heart rate vs expected", type: "scatter", trend: true, color: "var(--accent)", points: runs.map((a) => ({ x: a.date, y: data.reportSummaries.get(a.id)?.hrResidual ?? null, id: a.id, note: a.title })) }]}
+            emptyText="Needs at least 8 earlier easy runs before the first comparison." />
+        </Section>
       )}
+      <Section title="Log" note="Verdict: positive (+) and negative (−) findings from each run's post-processing.">
+        <div className="scroll">
+          <table className="t hover">
+            <thead><tr><th>Date</th><th>Activity</th><th>Type</th><th className="num">Km</th><th className="num">Time</th><th className="num">Pace</th><th className="num">HR</th><th className="num">HR vs exp.</th><th className="num">Load</th><th>Verdict</th></tr></thead>
+            <tbody>
+              {rows.map((a) => {
+                const summary = data.reportSummaries.get(a.id);
+                const classified = kinds.get(a.id);
+                return (
+                  <tr key={a.id} onClick={() => open(a.id)} tabIndex={0} onKeyDown={(e) => e.key === "Enter" && open(a.id)}>
+                    <td className="nowrap">{a.date}</td>
+                    <td>{a.title}</td>
+                    <td className="muted">{classified ? KIND_LABEL[classified.kind] : a.sport ?? a.type}</td>
+                    <td className="num">{a.distanceKm ? a.distanceKm.toFixed(1) : "—"}</td>
+                    <td className="num">{formatDuration(a.durationSeconds)}</td>
+                    <td className="num">{a.avgPaceSecondsPerKm ? formatPace(a.avgPaceSecondsPerKm).replace(" /km", "") : "—"}</td>
+                    <td className="num">{a.avgHeartRate ?? "—"}</td>
+                    <td className={`num ${summary?.hrResidual == null ? "" : summary.hrResidual < -1 ? "good" : summary.hrResidual > 1 ? "bad" : ""}`}>{summary?.hrResidual == null ? "—" : `${summary.hrResidual > 0 ? "+" : ""}${summary.hrResidual.toFixed(0)}`}</td>
+                    <td className="num">{a.trainingLoad?.toFixed(0) ?? "—"}</td>
+                    <td className="nowrap">{summary ? <><span className="good">+{summary.positives}</span> <span className="bad">−{summary.negatives}</span></> : <span className="muted">—</span>}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </Section>
     </div>
   );
-};
+}

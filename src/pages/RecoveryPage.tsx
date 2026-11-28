@@ -1,644 +1,147 @@
-import React, { useEffect, useState, useMemo } from 'react';
-import type { DailyMetric, Activity } from '../data/types';
-import type { DataProvider } from '../data/DataProvider';
-import { DemoDataProvider } from '../data/DemoDataProvider';
-import { calculateRecoveryTrend, calculateHRVTrend, calculateTrainingLoad } from '../analytics';
+import { READINESS_RULES, type Signal } from "../analytics/recovery";
+import { groupingFor, groupSeries } from "../analytics/summaries";
+import { Chart } from "../components/Chart";
+import { DataState, RangeControl, Section } from "../components/PageUI";
+import { Icon } from "../components/Icon";
+import { BigNumber, DeltaPill, GoalBar } from "../components/Viz";
+import { mean } from "../lib/measurements";
+import { earliestDate, inRange, useRange } from "../lib/range";
+import { useAnalysis } from "../lib/useAnalysis";
 
-export const RecoveryPage: React.FC = () => {
-  const [loading, setLoading] = useState<boolean>(true);
-  const [metrics, setMetrics] = useState<DailyMetric[]>([]);
-  const [activities, setActivities] = useState<Activity[]>([]);
-  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+const VERDICT = { ready: "Ready for quality", easy: "Easy only", rest: "Rest / very easy", unknown: "Not enough overnight data" };
 
-  useEffect(() => {
-    const provider: DataProvider = new DemoDataProvider();
-    Promise.all([provider.getDailyMetrics(), provider.getActivities()])
-      .then(([metricsData, activitiesData]) => {
-        setMetrics(metricsData || []);
-        setActivities(activitiesData || []);
-      })
-      .catch((err) => {
-        console.error('Failed to load recovery page data:', err);
-      })
-      .finally(() => {
-        setLoading(false);
-      });
-  }, []);
-
-  const last30Metrics = useMemo(() => metrics.slice(-30), [metrics]);
-
-  const recoveryTrend = useMemo(() => {
-    if (metrics.length === 0) return null;
-    try {
-      return calculateRecoveryTrend(metrics);
-    } catch {
-      return null;
-    }
-  }, [metrics]);
-
-  const hrvTrend = useMemo(() => {
-    if (metrics.length === 0) return null;
-    try {
-      return calculateHRVTrend(metrics);
-    } catch {
-      return null;
-    }
-  }, [metrics]);
-
-  const trainingLoad = useMemo(() => {
-    try {
-      return calculateTrainingLoad(activities);
-    } catch {
-      return null;
-    }
-  }, [activities]);
-
-  const currentStats = useMemo(() => {
-    if (last30Metrics.length === 0) {
-      return {
-        hrv7DayAvg: 0,
-        restingHr7DayAvg: 0,
-        bodyBatteryToday: 0,
-        sleepScoreLastNight: 0,
-        estimatedRecoveryHours: 0,
-      };
-    }
-
-    const last7 = last30Metrics.slice(-7);
-    const avgHrv = Math.round(
-      last7.reduce((acc, m) => acc + (m.hrv || 0), 0) / (last7.length || 1)
-    );
-    const avgRestingHr = Math.round(
-      last7.reduce((acc, m) => acc + (m.restingHeartRate || 0), 0) / (last7.length || 1)
-    );
-
-    const latest = last30Metrics[last30Metrics.length - 1];
-
-    let bodyBatteryVal = 0;
-    if (latest?.bodyBattery) {
-      if (typeof latest.bodyBattery === 'number') {
-        bodyBatteryVal = latest.bodyBattery;
-      } else if (typeof latest.bodyBattery.endOfDay === 'number') {
-        bodyBatteryVal = latest.bodyBattery.endOfDay;
-      } else if (typeof latest.bodyBattery.max === 'number') {
-        bodyBatteryVal = latest.bodyBattery.max;
-      }
-    }
-
-    let sleepScoreVal = 0;
-    if (latest?.sleep) {
-      const s = latest.sleep as any;
-      sleepScoreVal = s.score ?? s.qualityScore ?? s.sleepScore ?? 80;
-    }
-
-    const hours = Math.max(6, Math.min(48, Math.round((100 - bodyBatteryVal) * 0.36)));
-
-    return {
-      hrv7DayAvg: avgHrv,
-      restingHr7DayAvg: avgRestingHr,
-      bodyBatteryToday: bodyBatteryVal,
-      sleepScoreLastNight: sleepScoreVal,
-      estimatedRecoveryHours: hours,
-    };
-  }, [last30Metrics]);
-
-  const rollingHrv7Day = useMemo(() => {
-    return last30Metrics.map((_, idx) => {
-      const window = last30Metrics.slice(Math.max(0, idx - 6), idx + 1);
-      const sum = window.reduce((acc, item) => acc + (item.hrv || 0), 0);
-      return Math.round(sum / (window.length || 1));
-    });
-  }, [last30Metrics]);
-
-  const readinessBreakdown = useMemo(() => {
-    if (last30Metrics.length === 0) {
-      return { readyPct: 0, moderatePct: 0, lowPct: 0, readyDays: 0, modDays: 0, lowDays: 0 };
-    }
-
-    let readyDays = 0;
-    let modDays = 0;
-    let lowDays = 0;
-
-    last30Metrics.forEach((m) => {
-      const bb = typeof m.bodyBattery === 'number' ? m.bodyBattery : m.bodyBattery?.max ?? 70;
-      const sleepScore = (m.sleep as any)?.score ?? 75;
-
-      if (m.hrv >= 65 || bb >= 75 || sleepScore >= 80) {
-        readyDays++;
-      } else if (m.hrv <= 45 || bb <= 45 || sleepScore < 60) {
-        lowDays++;
-      } else {
-        modDays++;
-      }
-    });
-
-    const total = last30Metrics.length;
-    return {
-      readyDays,
-      modDays,
-      lowDays,
-      readyPct: Math.round((readyDays / total) * 100),
-      moderatePct: Math.round((modDays / total) * 100),
-      lowPct: Math.round((lowDays / total) * 100),
-    };
-  }, [last30Metrics]);
-
-  if (loading) {
-    return (
-      <div className="space-y-6 animate-pulse">
-        <div>
-          <div className="h-6 w-36 bg-zinc-800 rounded"></div>
-          <div className="h-3 w-52 bg-zinc-800/60 rounded mt-2"></div>
-        </div>
-        <div className="h-48 bg-zinc-900 border border-zinc-800 rounded-lg"></div>
-        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-          {[...Array(6)].map((_, i) => (
-            <div key={i} className="h-20 bg-zinc-900 border border-zinc-800 rounded-lg"></div>
-          ))}
-        </div>
-      </div>
-    );
-  }
-
-  if (metrics.length === 0) {
-    return (
-      <div className="space-y-4">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight text-zinc-100">Recovery</h1>
-          <p className="text-xs text-zinc-400 mt-1 font-mono">RECOVERY STATUS & HRV TRENDS</p>
-        </div>
-        <div className="p-8 rounded border border-zinc-800 bg-zinc-900/50 flex items-center justify-center text-zinc-500 font-mono text-xs">
-          No recovery metrics found.
-        </div>
-      </div>
-    );
-  }
-
-  const overallStatus = recoveryTrend?.status || 'stable';
-  const overallScore = recoveryTrend?.score ?? 78;
-
-  const chartHeight = 180;
-  const hrvValues = last30Metrics.map((m) => m.hrv || 0);
-  const rhrValues = last30Metrics.map((m) => m.restingHeartRate || 0);
-
-  const minHrv = Math.max(0, Math.min(...hrvValues) - 10);
-  const maxHrv = Math.max(...hrvValues) + 10;
-
-  const minRhr = Math.max(0, Math.min(...rhrValues) - 5);
-  const maxRhr = Math.max(...rhrValues) + 5;
-
-  const acuteChronicRatio = trainingLoad?.acuteChronicRatio ?? (trainingLoad as any)?.acwr ?? 1.05;
-
+function ZBar({ s }: { s: Signal }) {
+  if (s.z === null) return <span className="muted small">{s.value === null ? "not recorded" : "no baseline"}</span>;
+  const pos = Math.max(0, Math.min(100, 50 + s.z * 16.7));
   return (
-    <div className="space-y-6 text-zinc-100">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight text-zinc-100">Recovery Status</h1>
-          <p className="text-xs text-zinc-400 mt-0.5 font-mono">AUTONOMIC NERVOUS SYSTEM & HRV TRENDS</p>
-        </div>
-        <div className="text-xs font-mono text-zinc-400 bg-zinc-900 border border-zinc-800 rounded px-2.5 py-1 self-start sm:self-auto">
-          Updated Today
-        </div>
-      </div>
+    <span className="pbar" title={`${s.z > 0 ? "+" : ""}${s.z} standard deviations from your 60-day baseline (right is better)`}>
+      <span className="pbar-track"><span className="pbar-mid" /><span className={`pbar-dot ${s.status === "good" ? "good" : s.status === "low" ? "bad" : ""}`} style={{ left: `${pos}%` }} /></span>
+      <span className="num small">{s.z > 0 ? "+" : ""}{s.z.toFixed(1)}</span>
+    </span>
+  );
+}
 
-      {/* Recovery Status Hero Card */}
-      <div className="p-6 rounded-lg border border-zinc-800 bg-zinc-900/60 space-y-6">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 border-b border-zinc-800 pb-6">
-          <div className="flex items-center gap-5">
-            <div
-              className={`w-16 h-16 rounded-full flex items-center justify-center border-2 ${
-                overallStatus === 'improving'
-                  ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-400'
-                  : overallStatus === 'declining'
-                  ? 'border-rose-500/50 bg-rose-500/10 text-rose-400'
-                  : 'border-sky-500/50 bg-sky-500/10 text-sky-400'
-              }`}
-            >
-              <span className="text-2xl font-bold font-mono">{overallScore}</span>
-            </div>
-
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-mono uppercase text-zinc-400 tracking-wider">
-                  Overall Direction
-                </span>
-                <span
-                  className={`text-xs px-2 py-0.5 rounded font-mono font-semibold capitalize ${
-                    overallStatus === 'improving'
-                      ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
-                      : overallStatus === 'declining'
-                      ? 'bg-rose-500/10 text-rose-400 border border-rose-500/30'
-                      : 'bg-sky-500/10 text-sky-400 border border-sky-500/30'
-                  }`}
-                >
-                  {overallStatus}
-                </span>
+export function RecoveryPage() {
+  const { data, analysis } = useAnalysis();
+  const state = data.analysis;
+  const end = data.metrics[data.metrics.length - 1]?.date ?? "";
+  const { range, state: rangeState, setState } = useRange(earliestDate(data.metrics), end, "90");
+  const days = inRange(data.metrics, range);
+  const grouping = groupingFor(range.days);
+  const g = (value: (m: (typeof days)[number]) => number | null | undefined) => groupSeries(days.map((m) => ({ date: m.date, value: value(m) ?? null })), grouping).map((p) => ({ x: p.date, y: p.value }));
+  const r = state?.readiness ?? null;
+  const s28 = state?.recovery.sleep28, sPrev = state?.recovery.sleepPrev28;
+  const stages = [["Deep", (m: (typeof days)[number]) => m.sleep.deepMinutes], ["REM", (m: (typeof days)[number]) => m.sleep.remMinutes], ["Light", (m: (typeof days)[number]) => m.sleep.lightMinutes], ["Awake", (m: (typeof days)[number]) => m.sleep.awakeMinutes]] as const;
+  return (
+    <div className="page">
+      <div className="page-heading"><h1>Recovery <small>Readiness, HRV, resting heart rate and sleep against your own baseline</small></h1></div>
+      <DataState {...data} empty={!data.metrics.length} emptyText="No daily health data yet." />
+      {analysis && state && (
+        <>
+          <div className="cols-hero">
+            <section className="sec card-glow">
+              <div className="next">
+                <div className="row"><span className="eyebrow"><Icon name="heart" />Readiness · {r?.date ?? "—"}</span>{r?.garminHrvStatus && <span className="pill">Garmin HRV: {r.garminHrvStatus.toLowerCase()}</span>}</div>
+                <div className="next-title">{r ? VERDICT[r.verdict] : "No data"}</div>
+                {r && <ul className="summary">{r.reasons.map((x) => <li key={x} className={r.verdict === "ready" ? "s-good" : r.verdict === "unknown" ? "" : "s-warn"}>{x}</li>)}</ul>}
+                <div className="strip" style={{ margin: "4px 0 0" }} aria-label="Readiness, last 6 weeks">{state.readinessHistory.map((d) => <span key={d.date} className={`cell v-${d.verdict}`} title={`${d.date}: ${VERDICT[d.verdict]}${d.low ? ` (${d.low} low)` : ""}`} />)}</div>
+                <span className="small muted">Last 6 weeks: green ready, amber easy only, red rest, grey not enough data.</span>
               </div>
-              <h2 className="text-lg font-bold text-zinc-100 mt-1">
-                {overallStatus === 'improving'
-                  ? 'Recovery Capacity is High'
-                  : overallStatus === 'declining'
-                  ? 'Accumulated Fatigue Detected'
-                  : 'Recovery Baseline is Stable'}
-              </h2>
-            </div>
+            </section>
+            <section className="sec">
+              <div className="eyebrow"><Icon name="moon" />Sleep, last 28 nights</div>
+              <BigNumber value={s28?.avgHours ?? null} digits={2} unit="h / night" />
+              {s28?.avgHours != null && sPrev?.avgHours != null && <DeltaPill text={`${s28.avgHours - sPrev.avgHours >= 0 ? "+" : ""}${Math.round((s28.avgHours - sPrev.avgHours) * 60)} min`} good={s28.avgHours >= sPrev.avgHours} />}
+              {s28?.avgHours != null && <GoalBar value={s28.avgHours} goal={s28.needHours ?? 8} max={10} left={`${s28.nightsUnder7} of ${s28.nights} nights under 7 h`} right={`need ${(s28.needHours ?? 8).toFixed(1)} h`} />}
+            </section>
+            <section className="sec">
+              <div className="eyebrow"><Icon name="chart" />Overnight HRV</div>
+              {(() => { const hrv = r?.signals.find((x) => x.key === "hrv"); const rhr = r?.signals.find((x) => x.key === "rhr"); return (
+                <>
+                  <BigNumber value={hrv?.value ?? null} digits={0} unit="ms" />
+                  <p className="small muted" style={{ margin: "2px 0 10px" }}>60-day baseline {hrv?.baseline ?? "—"} ms</p>
+                  <div className="kv"><div><dt>Resting heart rate</dt><dd><b>{rhr?.value ?? "—"}</b> bpm <span className="muted">/ {rhr?.baseline ?? "—"}</span></dd></div>
+                  <div><dt>7-day load vs 28-day</dt><dd>{r?.load.ratio == null ? "—" : `${r.load.ratio}x`}</dd></div>
+                  <div><dt>Days since hard session</dt><dd>{r?.load.daysSinceHard ?? "—"}</dd></div></div>
+                </>
+              ); })()}
+            </section>
+          </div>
+          <div className="cols-2">
+            <Section title="Overnight signals vs baseline" note="Each overnight signal against your previous 60 days, in standard deviations. A Summit calculation, not Garmin's Training Readiness.">
+              {r ? (
+                <>
+                                    <table className="t">
+                    <thead><tr><th>Signal</th><th className="num">Value</th><th className="num">Baseline</th><th>vs baseline</th></tr></thead>
+                    <tbody>{r.signals.map((s) => <tr key={s.key}><td>{s.label}</td><td className="num"><b>{s.value ?? "—"}</b>{s.value !== null && s.unit ? ` ${s.unit}` : ""}</td><td className="num muted">{s.baseline ?? "—"}</td><td><ZBar s={s} /></td></tr>)}</tbody>
+                  </table>
+                                    <p className="note">{READINESS_RULES}</p>
+                </>
+              ) : <p className="muted">No daily data.</p>}
+            </Section>
+            <Section title="How your body responds to each session" note="Measured from your history: next-morning HRV and resting heart rate (in standard deviations, negative is worse), and days until both were back near baseline. Sessions followed by another hard or long run within 3 days are excluded.">
+              {state.recovery.response.length ? (
+                <table className="t">
+                  <thead><tr><th>Session</th><th className="num">n</th><th className="num">HRV next day</th><th className="num">RHR next day</th><th className="num">Days back</th><th className="num">≤2 d</th></tr></thead>
+                  <tbody>{state.recovery.response.map((x) => <tr key={x.kind}><td>{x.kind}</td><td className="num">{x.sessions}</td><td className={`num ${(x.hrvNextDayZ ?? 0) <= -0.5 ? "bad" : ""}`}>{x.hrvNextDayZ ?? "—"}</td><td className={`num ${(x.rhrNextDayZ ?? 0) <= -0.5 ? "bad" : ""}`}>{x.rhrNextDayZ ?? "—"}</td><td className="num"><b>{x.daysToBaseline ?? "—"}</b></td><td className="num">{x.within2DaysPct ?? "—"}%</td></tr>)}</tbody>
+                </table>
+              ) : <p className="muted">Needs at least 3 isolated sessions of a kind with overnight data around them.</p>}
+              <h3 className="sub">Relationships in your data</h3>
+              {state.recovery.correlations.length ? (
+                <table className="t"><tbody>{state.recovery.correlations.map((c) => <tr key={c.label}><td>{c.label}<div className="muted small">{c.meaning}</div></td><td className="num">r = {c.r}</td><td className="num muted">n = {c.n}</td></tr>)}</tbody></table>
+              ) : <p className="muted small">No relationship between sleep, stress, load and next-day recovery is strong enough to report (needs 20+ days and |r| ≥ 0.25).</p>}
+              <p className="note">Correlation, not proof of cause.</p>
+            </Section>
           </div>
 
-          <div className="text-left md:text-right font-mono text-xs text-zinc-400">
-            <p className="text-zinc-300 font-medium">
-              {hrvTrend?.status ? `HRV ${hrvTrend.status}` : 'HRV Baseline Normal'}
-            </p>
-            <p className="mt-0.5 text-zinc-500">
-              Based on 30-day rolling parasympathetic balance
-            </p>
+          <div className="filters"><RangeControl state={rangeState} onChange={setState} range={range} /></div>
+          <div className="cols-2">
+            <Section title="Overnight HRV" note="Daily value, with Garmin's balanced range (baseline) where your watch reports it.">
+              <Chart label="HRV over time" zoomable height={190} yFormat={(v) => `${v.toFixed(0)} ms`} series={[{ name: "HRV", color: "var(--series-1)", points: g((m) => m.hrv) }, { name: "Baseline low", color: "var(--muted)", dashed: true, points: g((m) => m.hrvBaselineLow) }, { name: "Baseline high", color: "var(--muted)", dashed: true, points: g((m) => m.hrvBaselineHigh) }]} />
+            </Section>
+            <Section title="Resting heart rate" note="Lower is generally better recovered.">
+              <Chart label="Resting heart rate over time" zoomable height={190} yFormat={(v) => `${v.toFixed(0)} bpm`} series={[{ name: "Resting HR", color: "var(--series-3)", trend: true, points: g((m) => m.restingHeartRate) }]} />
+            </Section>
+            <Section title="Sleep duration" note={s28?.needHours ? `Dashed: Garmin's nightly sleep need (avg ${s28.needHours.toFixed(1)} h over 28 days).` : undefined}>
+              <Chart label="Sleep duration over time" zoomable height={190} yFormat={(v) => `${v.toFixed(1)} h`} series={[{ name: "Sleep", type: "bar", color: "var(--series-2)", points: g((m) => m.sleep.durationHours) }, { name: "Need", color: "var(--series-1)", dashed: true, points: g((m) => (m.sleep.needMinutes ?? null) === null ? null : m.sleep.needMinutes! / 60) }]} />
+            </Section>
+            <Section title="Body Battery and stress">
+              <Chart label="Body Battery peak and stress" zoomable height={190} yFormat={(v) => v.toFixed(0)} series={[{ name: "Body Battery peak", color: "var(--series-1)", points: g((m) => m.bodyBattery.max) }, { name: "Average stress", color: "var(--series-3)", points: g((m) => m.stressScore) }]} />
+            </Section>
           </div>
-        </div>
 
-        {/* Contributing Factors Sub-Rows */}
-        <div>
-          <h3 className="text-xs font-mono uppercase text-zinc-400 tracking-wider mb-3">
-            Contributing Factors
-          </h3>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            {recoveryTrend?.factors && recoveryTrend.factors.length > 0 ? (
-              recoveryTrend.factors.map((factor, idx) => (
-                <div
-                  key={idx}
-                  className="p-3 rounded border border-zinc-800 bg-zinc-950/40 flex items-center justify-between"
-                >
-                  <div>
-                    <span className="text-xs font-medium text-zinc-300 block">{factor.name}</span>
-                    <span className="text-sm font-mono font-bold text-zinc-100">{factor.value}</span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <span
-                      className={`text-xs font-mono font-semibold ${
-                        factor.status === 'improving'
-                          ? 'text-emerald-400'
-                          : factor.status === 'declining'
-                          ? 'text-rose-400'
-                          : 'text-zinc-400'
-                      }`}
-                    >
-                      {factor.status === 'improving' ? '↑' : factor.status === 'declining' ? '↓' : '→'}
-                    </span>
-                  </div>
-                </div>
-              ))
-            ) : (
-              <>
-                <div className="p-3 rounded border border-zinc-800 bg-zinc-950/40 flex items-center justify-between">
-                  <div>
-                    <span className="text-xs font-medium text-zinc-300 block">HRV Status</span>
-                    <span className="text-sm font-mono font-bold text-zinc-100">
-                      {currentStats.hrv7DayAvg} ms
-                    </span>
-                  </div>
-                  <span className="text-xs font-mono text-emerald-400 font-semibold">↑</span>
-                </div>
-
-                <div className="p-3 rounded border border-zinc-800 bg-zinc-950/40 flex items-center justify-between">
-                  <div>
-                    <span className="text-xs font-medium text-zinc-300 block">Resting HR</span>
-                    <span className="text-sm font-mono font-bold text-zinc-100">
-                      {currentStats.restingHr7DayAvg} bpm
-                    </span>
-                  </div>
-                  <span className="text-xs font-mono text-emerald-400 font-semibold">↓</span>
-                </div>
-
-                <div className="p-3 rounded border border-zinc-800 bg-zinc-950/40 flex items-center justify-between">
-                  <div>
-                    <span className="text-xs font-medium text-zinc-300 block">Sleep Quality</span>
-                    <span className="text-sm font-mono font-bold text-zinc-100">
-                      {currentStats.sleepScoreLastNight}/100
-                    </span>
-                  </div>
-                  <span className="text-xs font-mono text-sky-400 font-semibold">→</span>
-                </div>
-
-                <div className="p-3 rounded border border-zinc-800 bg-zinc-950/40 flex items-center justify-between">
-                  <div>
-                    <span className="text-xs font-medium text-zinc-300 block">Body Battery</span>
-                    <span className="text-sm font-mono font-bold text-zinc-100">
-                      {currentStats.bodyBatteryToday}/100
-                    </span>
-                  </div>
-                  <span className="text-xs font-mono text-emerald-400 font-semibold">↑</span>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Summary Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-        <div className="p-4 rounded-lg border border-zinc-800 bg-zinc-900/60">
-          <span className="text-[11px] font-mono uppercase text-zinc-400 block mb-1">
-            Current HRV
-          </span>
-          <div className="text-xl font-bold font-mono text-purple-400">
-            {currentStats.hrv7DayAvg} <span className="text-xs text-zinc-500 font-normal">ms</span>
-          </div>
-          <span className="text-[10px] font-mono text-zinc-500 mt-1 block">7-day avg</span>
-        </div>
-
-        <div className="p-4 rounded-lg border border-zinc-800 bg-zinc-900/60">
-          <span className="text-[11px] font-mono uppercase text-zinc-400 block mb-1">
-            Resting HR
-          </span>
-          <div className="text-xl font-bold font-mono text-rose-400">
-            {currentStats.restingHr7DayAvg}{' '}
-            <span className="text-xs text-zinc-500 font-normal">bpm</span>
-          </div>
-          <span className="text-[10px] font-mono text-zinc-500 mt-1 block">7-day avg</span>
-        </div>
-
-        <div className="p-4 rounded-lg border border-zinc-800 bg-zinc-900/60">
-          <span className="text-[11px] font-mono uppercase text-zinc-400 block mb-1">
-            Body Battery
-          </span>
-          <div className="text-xl font-bold font-mono text-cyan-400">
-            {currentStats.bodyBatteryToday}
-            <span className="text-xs text-zinc-500 font-normal">/100</span>
-          </div>
-          <span className="text-[10px] font-mono text-zinc-500 mt-1 block">Today</span>
-        </div>
-
-        <div className="p-4 rounded-lg border border-zinc-800 bg-zinc-900/60">
-          <span className="text-[11px] font-mono uppercase text-zinc-400 block mb-1">
-            Sleep Score
-          </span>
-          <div className="text-xl font-bold font-mono text-emerald-400">
-            {currentStats.sleepScoreLastNight}
-            <span className="text-xs text-zinc-500 font-normal">/100</span>
-          </div>
-          <span className="text-[10px] font-mono text-zinc-500 mt-1 block">Last night</span>
-        </div>
-
-        <div className="p-4 rounded-lg border border-zinc-800 bg-zinc-900/60">
-          <span className="text-[11px] font-mono uppercase text-zinc-400 block mb-1">
-            A:C Load Ratio
-          </span>
-          <div className="text-xl font-bold font-mono text-amber-400">
-            {typeof acuteChronicRatio === 'number' ? acuteChronicRatio.toFixed(2) : acuteChronicRatio}
-          </div>
-          <span className="text-[10px] font-mono text-zinc-500 mt-1 block">Optimal 0.8 - 1.3</span>
-        </div>
-
-        <div className="p-4 rounded-lg border border-zinc-800 bg-zinc-900/60">
-          <span className="text-[11px] font-mono uppercase text-zinc-400 block mb-1">
-            Est. Recovery
-          </span>
-          <div className="text-xl font-bold font-mono text-indigo-400">
-            {currentStats.estimatedRecoveryHours}{' '}
-            <span className="text-xs text-zinc-500 font-normal">hrs</span>
-          </div>
-          <span className="text-[10px] font-mono text-zinc-500 mt-1 block">Until full capacity</span>
-        </div>
-      </div>
-
-      {/* 30-Day Dual Line SVG Chart */}
-      <div className="p-5 rounded-lg border border-zinc-800 bg-zinc-900/60 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <h2 className="text-base font-semibold text-zinc-100">30-Day HRV & Resting HR Trend</h2>
-            <p className="text-xs text-zinc-400 font-mono mt-0.5">
-              HRV ms (left axis) vs Resting Heart Rate bpm (right axis) with 7-day HRV avg
-            </p>
-          </div>
-          <div className="flex items-center gap-4 text-xs font-mono">
-            <div className="flex items-center gap-1.5">
-              <span className="w-3 h-0.5 bg-purple-400 rounded"></span>
-              <span className="text-zinc-400">HRV (ms)</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="w-3 h-0.5 bg-cyan-400 rounded"></span>
-              <span className="text-zinc-400">7-Day HRV Avg</span>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span className="w-3 h-0.5 bg-rose-400 rounded"></span>
-              <span className="text-zinc-400">Resting HR (bpm)</span>
-            </div>
-          </div>
-        </div>
-
-        <div className="relative w-full overflow-x-auto">
-          <div className="min-w-[600px] h-[220px] relative">
-            <svg
-              className="w-full h-full overflow-visible"
-              viewBox={`0 0 ${last30Metrics.length * 20} ${chartHeight}`}
-            >
-              {[0, 0.25, 0.5, 0.75, 1].map((pct, i) => {
-                const y = chartHeight * pct;
-                return (
-                  <line
-                    key={i}
-                    x1="0"
-                    y1={y}
-                    x2={last30Metrics.length * 20}
-                    y2={y}
-                    stroke="#27272a"
-                    strokeDasharray="3 3"
-                  />
-                );
-              })}
-
-              {last30Metrics.length > 1 && (
-                <path
-                  d={last30Metrics
-                    .map((m, i) => {
-                      const x = i * 20 + 10;
-                      const val = m.hrv || minHrv;
-                      const y =
-                        chartHeight - ((val - minHrv) * chartHeight) / (maxHrv - minHrv || 1);
-                      return `${i === 0 ? 'M' : 'L'} ${x} ${y}`;
-                    })
-                    .join(' ')}
-                  fill="none"
-                  stroke="#c084fc"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                />
+          <div className="cols-2">
+            <Section title="Sleep: last 28 nights vs the 28 before">
+              {s28 && sPrev && (
+                <table className="t">
+                  <thead><tr><th /><th className="num">Last 28</th><th className="num">Before</th></tr></thead>
+                  <tbody>
+                    <tr><td>Average sleep</td><td className="num"><b>{s28.avgHours?.toFixed(2) ?? "—"} h</b></td><td className="num muted">{sPrev.avgHours?.toFixed(2) ?? "—"} h</td></tr>
+                    <tr><td>Sleep need (Garmin)</td><td className="num">{s28.needHours?.toFixed(2) ?? "—"} h</td><td className="num muted">{sPrev.needHours?.toFixed(2) ?? "—"} h</td></tr>
+                    <tr><td>Sleep debt, total</td><td className={`num ${(s28.debtHours ?? 0) > 10 ? "bad" : ""}`}>{s28.debtHours ?? "—"} h</td><td className="num muted">{sPrev.debtHours ?? "—"} h</td></tr>
+                    <tr><td>Nights under 7 h</td><td className="num">{s28.nightsUnder7} of {s28.nights}</td><td className="num muted">{sPrev.nightsUnder7} of {sPrev.nights}</td></tr>
+                    <tr><td>Sleep score</td><td className="num">{s28.avgScore ?? "—"}</td><td className="num muted">{sPrev.avgScore ?? "—"}</td></tr>
+                    <tr><td>Bedtime variation (SD)</td><td className="num">{s28.bedtimeSpreadMin === null ? "—" : `±${s28.bedtimeSpreadMin} min`}</td><td className="num muted">{sPrev.bedtimeSpreadMin === null ? "—" : `±${sPrev.bedtimeSpreadMin} min`}</td></tr>
+                  </tbody>
+                </table>
               )}
-
-              {rollingHrv7Day.length > 1 && (
-                <path
-                  d={rollingHrv7Day
-                    .map((avgVal, i) => {
-                      const x = i * 20 + 10;
-                      const y =
-                        chartHeight - ((avgVal - minHrv) * chartHeight) / (maxHrv - minHrv || 1);
-                      return `${i === 0 ? 'M' : 'L'} ${x} ${y}`;
-                    })
-                    .join(' ')}
-                  fill="none"
-                  stroke="#22d3ee"
-                  strokeWidth="2"
-                  strokeDasharray="4 2"
-                  strokeLinecap="round"
-                />
-              )}
-
-              {last30Metrics.length > 1 && (
-                <path
-                  d={last30Metrics
-                    .map((m, i) => {
-                      const x = i * 20 + 10;
-                      const val = m.restingHeartRate || minRhr;
-                      const y =
-                        chartHeight - ((val - minRhr) * chartHeight) / (maxRhr - minRhr || 1);
-                      return `${i === 0 ? 'M' : 'L'} ${x} ${y}`;
-                    })
-                    .join(' ')}
-                  fill="none"
-                  stroke="#fb7185"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                />
-              )}
-
-              {last30Metrics.map((_, i) => {
-                const x = i * 20 + 10;
-                return (
-                  <rect
-                    key={i}
-                    x={x - 10}
-                    y="0"
-                    width="20"
-                    height={chartHeight}
-                    fill="transparent"
-                    className="cursor-pointer"
-                    onMouseEnter={() => setHoveredIdx(i)}
-                    onMouseLeave={() => setHoveredIdx(null)}
-                  />
-                );
-              })}
-            </svg>
-
-            {hoveredIdx !== null && last30Metrics[hoveredIdx] && (
-              <div
-                className="absolute z-20 bg-zinc-950 border border-zinc-700 rounded-md p-2.5 shadow-xl text-xs font-mono pointer-events-none transform -translate-x-1/2 -translate-y-full mb-2"
-                style={{
-                  left: `${(hoveredIdx * 20 + 10) * (100 / (last30Metrics.length * 20))}%`,
-                  top: `${
-                    chartHeight -
-                    (((last30Metrics[hoveredIdx].hrv || minHrv) - minHrv) * chartHeight) /
-                      (maxHrv - minHrv || 1)
-                  }px`,
-                }}
-              >
-                <div className="font-semibold text-zinc-100">{last30Metrics[hoveredIdx].date}</div>
-                <div className="text-purple-400">HRV: {last30Metrics[hoveredIdx].hrv} ms</div>
-                <div className="text-cyan-400">7-Day Avg: {rollingHrv7Day[hoveredIdx]} ms</div>
-                <div className="text-rose-400">
-                  Resting HR: {last30Metrics[hoveredIdx].restingHeartRate} bpm
-                </div>
-              </div>
-            )}
+            </Section>
+            <Section title="Sleep stages" note={`Average minutes per night, ${range.label}.`}>
+              <table className="t">
+                <tbody>
+                  {stages.map(([label, value]) => {
+                    const v = mean(days.map(value));
+                    // Shares of the average night: the four stage averages together.
+                    const total = stages.reduce((sum, [, f]) => sum + (mean(days.map(f)) ?? 0), 0) || 1;
+                    return <tr key={label}><td>{label}</td><td className="barcell"><span className="z z2" style={{ width: `${((v ?? 0) / total) * 100}%` }} /></td><td className="num">{v === null ? "—" : `${Math.round(v)} min`}</td><td className="num muted">{v === null ? "" : `${Math.round((v / total) * 100)}%`}</td></tr>;
+                  })}
+                </tbody>
+              </table>
+            </Section>
           </div>
-        </div>
-
-        <div className="flex justify-between text-[11px] font-mono text-zinc-500 pt-1">
-          <span>{last30Metrics[0]?.date}</span>
-          <span>{last30Metrics[Math.floor(last30Metrics.length / 2)]?.date}</span>
-          <span>{last30Metrics[last30Metrics.length - 1]?.date}</span>
-        </div>
-      </div>
-
-      {/* Readiness Breakdown Section */}
-      <div className="p-5 rounded-lg border border-zinc-800 bg-zinc-900/60 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <h2 className="text-base font-semibold text-zinc-100">30-Day Readiness Breakdown</h2>
-            <p className="text-xs text-zinc-400 font-mono mt-0.5">
-              Proportion of days categorized by autonomic readiness state
-            </p>
-          </div>
-          <div className="text-xs font-mono text-zinc-400">
-            Total {last30Metrics.length} Days Evaluated
-          </div>
-        </div>
-
-        <div>
-          <div className="h-4 w-full rounded-md overflow-hidden flex bg-zinc-800">
-            <div
-              style={{ width: `${readinessBreakdown.readyPct}%` }}
-              className="bg-emerald-500 h-full transition-all duration-300"
-              title={`Ready: ${readinessBreakdown.readyDays} days`}
-            />
-            <div
-              style={{ width: `${readinessBreakdown.moderatePct}%` }}
-              className="bg-amber-500 h-full transition-all duration-300"
-              title={`Moderate: ${readinessBreakdown.modDays} days`}
-            />
-            <div
-              style={{ width: `${readinessBreakdown.lowPct}%` }}
-              className="bg-rose-500 h-full transition-all duration-300"
-              title={`Low: ${readinessBreakdown.lowDays} days`}
-            />
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mt-4">
-            <div className="p-3 rounded border border-zinc-800/80 bg-zinc-950/40 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="w-3 h-3 rounded-full bg-emerald-500"></span>
-                <div>
-                  <span className="text-xs font-medium text-zinc-200 block">Optimal Ready</span>
-                  <span className="text-[10px] text-zinc-500 font-mono">High HRV / Rested</span>
-                </div>
-              </div>
-              <div className="text-right font-mono">
-                <span className="text-sm font-bold text-zinc-100">
-                  {readinessBreakdown.readyPct}%
-                </span>
-                <span className="text-[10px] text-zinc-500 block">
-                  {readinessBreakdown.readyDays} days
-                </span>
-              </div>
-            </div>
-
-            <div className="p-3 rounded border border-zinc-800/80 bg-zinc-950/40 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="w-3 h-3 rounded-full bg-amber-500"></span>
-                <div>
-                  <span className="text-xs font-medium text-zinc-200 block">Moderate</span>
-                  <span className="text-[10px] text-zinc-500 font-mono">Baseline Range</span>
-                </div>
-              </div>
-              <div className="text-right font-mono">
-                <span className="text-sm font-bold text-zinc-100">
-                  {readinessBreakdown.moderatePct}%
-                </span>
-                <span className="text-[10px] text-zinc-500 block">
-                  {readinessBreakdown.modDays} days
-                </span>
-              </div>
-            </div>
-
-            <div className="p-3 rounded border border-zinc-800/80 bg-zinc-950/40 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="w-3 h-3 rounded-full bg-rose-500"></span>
-                <div>
-                  <span className="text-xs font-medium text-zinc-200 block">Low Recovery</span>
-                  <span className="text-[10px] text-zinc-500 font-mono">Rest Recommended</span>
-                </div>
-              </div>
-              <div className="text-right font-mono">
-                <span className="text-sm font-bold text-zinc-100">
-                  {readinessBreakdown.lowPct}%
-                </span>
-                <span className="text-[10px] text-zinc-500 block">
-                  {readinessBreakdown.lowDays} days
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
+        </>
+      )}
+      {analysis && !state && <div className="sec"><p className="muted" style={{ margin: 0 }}>{data.analysisError ? `The analysis could not be loaded: ${data.analysisError}` : "Loading the analysis…"}</p></div>}
     </div>
   );
-};
+}

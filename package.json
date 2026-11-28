@@ -1,15 +1,25 @@
 {
-  "name": "aether-performance",
+  "name": "summit",
   "private": true,
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "node scripts/dev.mjs",
+    "dev:web": "vite",
+    "server": "node server/main.ts",
     "build": "tsc -b && vite build",
+    "start": "npm run build && node server/main.ts",
+    "preview": "vite preview",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "test": "node --import ./scripts/test-loader.mjs --test scripts/analytics.test.ts scripts/coaching.test.ts && node --test scripts/server.test.ts",
+    "generate:demo": "node scripts/generate-demo-data.js",
+    "backup": "node scripts/backup.mjs",
+    "sync": "node server/cli.ts sync",
+    "analyze": "node server/cli.ts analyze all"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.8.0",
+    "@garmin/fitsdk": "^21.221.0",
     "@tailwindcss/vite": "^4.3.3",
     "lucide-react": "^1.42.0",
     "react": "^19.2.8",
@@ -30,5 +40,8 @@
     "typescript": "~6.0.2",
     "typescript-eslint": "^8.67.0",
     "vite": "^8.2.2"
+  },
+  "engines": {
+    "node": ">=24"
   }
 }
