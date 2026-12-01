@@ -436,7 +436,7 @@ test("other devices reach Summit only through an allowed host, with a password",
         const req = request({ host: "127.0.0.1", port, path: route, method, agent: false, headers: { Host: `127.0.0.1:${port}`, ...(data ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(data) } : {}), ...headers } }, (res) => {
           let text = "";
           res.on("data", (c) => (text += c));
-          res.on("end", () => resolve({ status: res.statusCode ?? 0, cookie: (res.headers["set-cookie"] ?? [])[0] ?? null, body: text ? JSON.parse(text) : null }));
+          res.on("end", () => resolve({ status: res.statusCode ?? 0, cookie: (res.headers["set-cookie"] ?? [])[0] ?? null, body: text.startsWith("{") ? JSON.parse(text) : text }));
         });
         req.on("error", reject);
         req.end(data);
@@ -465,6 +465,10 @@ test("other devices reach Summit only through an allowed host, with a password",
     assert.equal((await on.call("GET", "/api/data", { Host: `127.0.0.1:${port}` })).status, 401, "127.0.0.1 is the proxy target");
     assert.equal((await on.call("GET", "/api/data", { ...local, "Tailscale-User-Login": "me@example.com" })).status, 401);
     assert.equal((await on.call("GET", "/api/status", { Host: TS, Origin: "https://evil.example" })).status, 403);
+    // Opening the app from a link in another app is a cross-site navigation: the page loads, the API stays closed.
+    const nav = { Host: TS, "Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate" };
+    assert.notEqual((await on.call("GET", "/", nav)).status, 403, "opening the app from a link elsewhere works");
+    assert.equal((await on.call("GET", "/api/status", nav)).status, 403, "but never the API");
     assert.equal((await on.call("POST", "/api/login", { Host: TS }, { password: "wrong" })).status, 401);
     const ok = await on.call("POST", "/api/login", { Host: TS, Origin: `https://${TS}` }, { password: "correct horse battery" });
     assert.equal(ok.status, 200);

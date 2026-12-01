@@ -157,7 +157,11 @@ export function createSummit(config: Config, overrides: { fetch?: typeof fetch; 
         sameOrigin = false;
       }
     }
-    if (!loopback || !(localHost || remote) || !sameOrigin || req.headers["sec-fetch-site"] === "cross-site") throw new HttpError(403, "Summit's data is available only on this computer and your own devices.");
+    // Opening the app from a link in another app or site is a cross-site navigation: allow it for pages
+    // (they hold no data, and the SameSite=Strict session cookie is not sent), never for the API.
+    const pageNavigation = req.method === "GET" && req.headers["sec-fetch-mode"] === "navigate" && !(req.url ?? "/").startsWith("/api");
+    const crossSite = req.headers["sec-fetch-site"] === "cross-site" && !pageNavigation;
+    if (!loopback || !(localHost || remote) || !sameOrigin || crossSite) throw new HttpError(403, "Summit's data is available only on this computer and your own devices.");
     return { remote };
   }
 
