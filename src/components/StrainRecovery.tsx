@@ -26,8 +26,9 @@ function latestScored(days: StrainDay[]) {
 }
 
 /** Recovery, strain and sleep need: today's numbers, how they were calculated, and how they relate. */
-export function StrainRecoveryView({ s }: { s: StrainRecovery }) {
+export function StrainRecoveryView({ s, now }: { s: StrainRecovery; now: string }) {
   const today = s.today;
+  const staleDays = Math.round((Date.parse(now) - Date.parse(s.asOf)) / 86400000);
   const scored = latestScored(s.days);
   const shown = today?.recovery.score !== null ? today : scored;
   const lastTraining = [...s.days].reverse().find((d) => d.strain.trimp > 0) ?? null;
@@ -39,6 +40,7 @@ export function StrainRecoveryView({ s }: { s: StrainRecovery }) {
   const chartDays = s.days.slice(-90);
   return (
     <>
+      {staleDays >= 2 && <div className="banner banner-warn" role="status"><b>No new watch data since {formatDate(s.asOf)}</b> ({staleDays} days). These numbers are for that day; sync your watch with Garmin Connect, then Summit picks the new days up at its next sync.</div>}
       <div className="cols-hero">
         <section className="sec card-glow" aria-labelledby="rec-title">
           <div className="row"><span className="eyebrow" id="rec-title"><Icon name="heart" />Recovery · {shown ? formatDate(shown.date) : "—"}</span><SourceTag source="summit" /></div>
@@ -65,7 +67,7 @@ export function StrainRecoveryView({ s }: { s: StrainRecovery }) {
           </div>
         </section>
         <section className="sec" aria-labelledby="sleep-title">
-          <div className="row"><span className="eyebrow" id="sleep-title"><Icon name="moon" />Sleep need tonight</span><SourceTag source="summit" /></div>
+          <div className="row"><span className="eyebrow" id="sleep-title"><Icon name="moon" />Sleep need · night to {sleep ? formatDate(sleep.date) : "—"}</span><SourceTag source="summit" /></div>
           <BigNumber value={sleep?.needHours ?? null} digits={1} unit="h" />
           {sleep && (
             <div className="kv">
@@ -133,7 +135,7 @@ export function StrainRecoveryView({ s }: { s: StrainRecovery }) {
         <div className="table-scroll">
           <table className="t">
             <thead><tr><th>Date</th><th>Activity</th><th className="num">TRIMP</th><th>From</th><th className="num">Rest HR</th></tr></thead>
-            <tbody>{[...s.activities].reverse().slice(0, 12).map((a) => (
+            <tbody>{[...s.activities].sort((x, y) => y.date.localeCompare(x.date)).slice(0, 12).map((a) => (
               <tr key={a.id}>
                 <td className="nowrap">{formatDate(a.date)}</td>
                 <td><Link to={`/activities/${encodeURIComponent(a.id)}`}>{a.title}</Link></td>

@@ -8,6 +8,7 @@ import { BigNumber, DeltaPill, GoalBar } from "../components/Viz";
 import { mean } from "../lib/measurements";
 import { earliestDate, inRange, useRange } from "../lib/range";
 import { useAnalysis } from "../lib/useAnalysis";
+import { localToday } from "../data";
 
 const VERDICT = { ready: "Ready for quality", easy: "Easy only", rest: "Rest / very easy", unknown: "Not enough overnight data" };
 
@@ -39,7 +40,7 @@ export function RecoveryPage() {
       <DataState {...data} empty={!data.metrics.length} emptyText="No daily health data yet." />
       {analysis && state && (
         <>
-          {state.strain && <StrainRecoveryView s={state.strain} />}
+          {state.strain && <StrainRecoveryView s={state.strain} now={localToday()} />}
           <h2 className="section-title">Readiness for training</h2>
           <div className="cols-hero">
             <section className="sec card-glow">
