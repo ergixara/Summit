@@ -5,7 +5,8 @@
  *      recovery, plateau, mechanics, volume, weaknesses, aerobic fitness),
  *   2. builds an evidence pack with only what that analysis needs,
  *   3. answers in six parts (direct answer, evidence, comparison,
- *      interpretation, recommendation, what to monitor), and
+ *      interpretation, recommendation, what to monitor), plus what the data
+ *      cannot tell (stale or missing data, low-confidence scores, too few points), and
  *   4. checks every recommendation against coaching memory, so advice already
  *      given, accepted or rejected is not presented again as a new discovery.
  * The same engine runs on the server (personal data) and in the browser (demo).
@@ -24,7 +25,7 @@ import type { State } from "./state.ts";
 
 export type CoachMode = "daily" | "weekly" | "monthly" | "block" | "marathon" | "activity" | "recovery" | "plateau" | "mechanics" | "volume" | "weakness" | "aerobic" | "general";
 export const MODE_LABEL: Record<CoachMode, string> = {
-  daily: "Daily advice", weekly: "Weekly review", monthly: "Monthly review", block: "Block evaluation", marathon: "Marathon progression", activity: "Activity analysis",
+  daily: "Daily advice", weekly: "Weekly review", monthly: "Monthly review", block: "Block evaluation", marathon: "Race and marathon progression", activity: "Activity analysis",
   recovery: "Recovery analysis", plateau: "Plateau investigation", mechanics: "Running mechanics", volume: "Volume decision", weakness: "Limiters", aerobic: "Aerobic fitness", general: "Overview",
 };
 export interface MemoryItem {
@@ -71,6 +72,8 @@ export interface Recommendation {
 }
 export interface StructuredAnswer {
   mode: CoachMode;
+  /** What the data cannot support for this question: stale or missing data, low confidence, too few points. */
+  limits: string[];
   direct: string;
   evidence: Evidence[];
   comparison: string[];
@@ -105,6 +108,72 @@ const item = (a: Assessment, key: string) => a.groups.flatMap((g) => g.items).fi
 const insight = (ctx: CoachContext, key: string) => ctx.insights.find((i) => i.key === key && i.resolvedOn === null) ?? null;
 const statusWord = (t: TrackedInsight | null) => (!t ? "" : t.status === "new" ? "new" : t.status === "improving" ? "improving" : t.status === "worsening" ? "getting worse" : t.status === "inconclusive" ? "not yet clear" : `unchanged since ${t.firstSeen}`);
 const days = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
+const CONF_WORD = { high: "high", medium: "medium", low: "low", none: "no" } as const;
+
+/** The most recent morning with a recovery score, and the latest day overall. */
+function latestStrain(ctx: CoachContext) {
+  const s = ctx.state.strain;
+  if (!s) return null;
+  const scored = [...s.days].reverse().find((d) => d.recovery.score !== null) ?? null;
+  const lastTraining = [...s.days].reverse().find((d) => d.strain.trimp > 0) ?? null;
+  const week = s.days.slice(-7);
+  return { s, today: s.today, scored, lastTraining, weekTrimp: Math.round(week.reduce((t, d) => t + d.strain.trimp, 0)), weekDays: week.filter((d) => d.strain.trimp > 0).length };
+}
+
+/** Evidence lines for the recovery score, strain and sleep need, each with its date and source. */
+function strainEvidence(ctx: CoachContext): Evidence[] {
+  const l = latestStrain(ctx);
+  if (!l) return [];
+  const out: Evidence[] = [];
+  if (l.scored) {
+    const r = l.scored.recovery;
+    out.push(ev(`Recovery score, morning of ${l.scored.date} (${CONF_WORD[r.confidence]} confidence; 50 = your usual)`, `${r.score}/100`));
+    for (const c of r.components) if (c.value !== null) out.push(ev(`${c.label}, ${l.scored.date} (60-day mean ${c.baseline ?? "—"})`, `${c.value} ${c.unit}${c.z !== null ? `, z ${c.z > 0 ? "+" : ""}${c.z}` : ""}`, c.source));
+  }
+  if (l.lastTraining) out.push(ev(`Strain, last training day ${l.lastTraining.date}`, `${Math.round(l.lastTraining.strain.trimp)} TRIMP${l.lastTraining.strain.level ? ` (${l.lastTraining.strain.level} for you)` : ""}`));
+  out.push(ev(`Strain, 7 days to ${l.s.asOf}`, `${l.weekTrimp} TRIMP over ${l.weekDays} training day${l.weekDays === 1 ? "" : "s"}`));
+  if (l.today) out.push(ev(`Sleep debt, 7 nights to ${l.today.date}`, `${l.today.sleep.debtHours} h over ${l.today.sleep.debtNights} recorded nights; Summit sleep need ${l.today.sleep.needHours} h`));
+  return out;
+}
+
+/**
+ * What the data cannot support for this kind of question. Every answer lists
+ * these, so a missing night or a stale sync is never hidden behind a confident sentence.
+ */
+export function dataLimits(ctx: CoachContext, mode: CoachMode): string[] {
+  const out: string[] = [];
+  const lastDay = ctx.metrics.map((m) => m.date).filter((d) => d <= ctx.today).sort().pop() ?? null;
+  const stale = lastDay ? days(lastDay, ctx.today) : null;
+  if (lastDay === null) out.push("No daily health data (HRV, sleep, resting heart rate) has been recorded.");
+  else if (stale !== null && stale >= 2) out.push(`No watch data since ${lastDay} (${stale} days): today's recovery and last night's sleep are not known, so advice for today rests on older data.`);
+  const l = latestStrain(ctx);
+  const recoveryModes: CoachMode[] = ["daily", "recovery", "weekly", "volume", "general", "block"];
+  if (recoveryModes.includes(mode)) {
+    if (!l) out.push("No recovery score is available yet.");
+    else {
+      const t = l.today;
+      if (t && t.recovery.score === null) out.push(`No recovery score for ${t.date}: ${t.recovery.notes.find((n) => n.startsWith("Not enough")) ?? "not enough overnight data."}${l.scored ? ` The last scored morning was ${l.scored.date}.` : ""}`);
+      if (l.scored && l.scored.recovery.confidence !== "high") out.push(`The latest recovery score (${l.scored.date}) has ${CONF_WORD[l.scored.recovery.confidence]} confidence: ${l.scored.recovery.notes[0] ?? "some inputs were missing."}`);
+      const recent = l.s.days.slice(-14);
+      const hrvNights = recent.filter((d) => d.recovery.components[0]?.value !== null).length;
+      if (hrvNights < 10) out.push(`Overnight HRV was recorded on only ${hrvNights} of the last ${recent.length} nights, so recovery trends are less certain.`);
+    }
+  }
+  if (l && (mode === "recovery" || mode === "plateau" || mode === "aerobic")) {
+    if (l.s.strainVsRecovery.r === null) out.push(l.s.strainVsRecovery.verdict);
+    if (l.s.sleepVsPerformance.r === null) out.push(l.s.sleepVsPerformance.verdict);
+  }
+  if (l && l.s.sexSource === "default" && (mode === "recovery" || mode === "daily")) out.push("Strain (TRIMP) uses Banister's male coefficients because sex is not set in Settings.");
+  const a = ctx.assessment;
+  if (["daily", "weekly", "marathon", "block", "general"].includes(mode)) {
+    if (!a.vdot) out.push("No hard effort of a mile or more in the last 120 days: training paces are by effort, not measured.");
+    else if (a.vdot.certainty !== "high") out.push(`Paces rest on VDOT ${a.vdot.value} from ${a.vdot.basis} (${a.vdot.certainty} certainty); a benchmark run would measure them.`);
+  }
+  if ((mode === "aerobic" || mode === "monthly" || mode === "plateau") && !ctx.state.model) out.push("Too few easy runs with heart rate to fit the heart-rate-at-pace model, so aerobic change cannot be measured like for like.");
+  const race = ctx.programme?.race;
+  if (race && ["marathon", "weekly", "block", "general"].includes(mode)) out.push(...race.warnings);
+  return [...new Set(out)];
+}
 
 /** Recommendations the data supports right now, most important first. */
 function standingRecommendations(ctx: CoachContext): Recommendation[] {
@@ -144,7 +213,7 @@ function applyMemory(recs: Recommendation[], ctx: CoachContext, notes: string[])
       out.push({ ...r, status: "accepted", text: `You accepted this on ${m.statusAt?.slice(0, 10) ?? m.lastGiven}. ${t ? `Since then it is ${statusWord(t)} (${t.detail})` : "Keep it up"}. ${r.text}` });
       continue;
     }
-    out.push({ ...r, status: "repeat", text: `Still the same advice as on ${m.firstGiven}${m.times > 1 ? ` (given ${m.times} times)` : ""}, because ${t ? `the issue is ${statusWord(t)}: ${t.detail}` : "nothing in the data has changed it"}. ${r.text}` });
+    out.push({ ...r, status: "repeat", text: `Still the same advice as on ${m.firstGiven}${m.times > 1 ? ` (given ${m.times} times)` : ""}, because ${t ? `the issue is ${statusWord(t)}: ${t.detail.replace(/[.\s]+$/, "")}` : "nothing in the data has changed it"}. ${r.text}` });
   }
   return out;
 }
@@ -160,7 +229,9 @@ export function answerQuestion(question: string, ctx: CoachContext, forced?: Coa
   const lastSame = [...ctx.history].reverse().find((m) => m.role === "coach" && m.mode === mode);
   const lastActivity = ctx.activities.filter((x) => x.type === "running").map((x) => x.date).sort().pop() ?? "";
   if (lastSame && lastSame.createdAt.slice(0, 10) >= lastActivity && days(lastSame.createdAt.slice(0, 10), ctx.today) <= 3) notes.push(`I answered a ${MODE_LABEL[mode].toLowerCase()} question on ${lastSame.createdAt.slice(0, 10)} and no run has been recorded since, so the analysis below is the same; only what changed is new.`);
-  const out: StructuredAnswer = { mode, direct: "", evidence: [], comparison: [], interpretation: [], recommendations: [], monitor: [], memoryNotes: notes };
+  const out: StructuredAnswer = { mode, limits: dataLimits(ctx, mode), direct: "", evidence: [], comparison: [], interpretation: [], recommendations: [], monitor: [], memoryNotes: notes };
+  const st = latestStrain(ctx);
+  const recScore = st?.scored && st.scored.date >= shiftDate(ctx.today, -2) && st.scored.recovery.confidence !== "low" ? st.scored : null;
   const recs = standingRecommendations(ctx);
   const pick = (...keys: string[]) => recs.filter((x) => keys.includes(x.key));
   const next = p?.weeks.flatMap((w) => w.sessions).find((x) => x.date >= ctx.today && x.type !== "strength") ?? null;
@@ -172,10 +243,13 @@ export function answerQuestion(question: string, ctx: CoachContext, forced?: Coa
       const verdict = r?.verdict ?? "unknown";
       const lastHard = [...ctx.analysis.runs].reverse().find((x) => x.hard);
       const sinceHard = lastHard ? days(lastHard.run.date, ctx.today) : null;
-      out.direct = next ? `${next.date === ctx.today ? "Today" : next.date}: ${next.name}${verdict === "rest" ? ", but your recovery signals say rest or a very easy 20–30 minutes instead" : ""}.` : "No session is scheduled; an easy run fits.";
+      const lowScore = recScore && recScore.recovery.score! < 40;
+      out.direct = next ? `${next.date === ctx.today ? "Today" : next.date}: ${next.name}${verdict === "rest" ? ", but your recovery signals say rest or a very easy 20–30 minutes instead" : lowScore && ["tempo", "interval", "race"].includes(next.type) ? `, but your recovery score is ${recScore.recovery.score}/100 (${recScore.date}; your usual is 50), so make it easy and move the key session later` : ""}.` : "No session is scheduled; an easy run fits.";
       if (/interval|hard|tempo|speed/.test(question.toLowerCase()) && next && !["tempo", "interval", "race"].includes(next.type)) out.direct += ` Not intervals: ${p?.block.phase === "rebuild" ? "you are in the rebuild phase, where every run stays easy until running is regular again" : "your plan places the key session on another day"}.`;
       out.evidence.push(ev("Readiness this morning", verdict === "unknown" ? "not enough overnight data" : verdict), ...(r?.signals.filter((x) => x.value !== null).map((x) => ev(`${x.label} (baseline ${x.baseline ?? "—"})`, `${x.value}${x.unit ? " " + x.unit : ""}`, "garmin")) ?? []));
       if (lastHard) out.evidence.push(ev("Last hard session", `${lastHard.run.title}, ${lastHard.run.date} (${sinceHard} days ago)`, "garmin", lastHard.run.id));
+      const se = strainEvidence(ctx);
+      out.evidence.push(...se.filter((e) => e.label.startsWith("Recovery score") || e.label.startsWith("Strain") || e.label.startsWith("Sleep debt")));
       if (p) out.evidence.push(ev("This week so far", `${p.thisWeek.doneRuns} runs, ${p.thisWeek.doneKm} of ${p.thisWeek.targetKm} km`));
       if (p) out.comparison.push(`Phase: ${p.block.title} week ${p.block.week}. Last decision: ${p.decision.title.toLowerCase()}${p.decision.reasons[0] ? ` (${p.decision.reasons[0]})` : ""}`);
       out.interpretation.push(verdict === "unknown" ? "Without last night's HRV and sleep, the advice rests on your training pattern and load, not on recovery signals." : r!.reasons.join(" "));
@@ -190,6 +264,7 @@ export function answerQuestion(question: string, ctx: CoachContext, forced?: Coa
       out.direct = p ? `Focus: ${p.weeks[0].deload ? "an easier week to absorb training" : p.block.objective} Target ${w0!.targetKm} km over ${w0!.runs} runs this week${w1 ? `, ${w1.targetKm} km next week` : ""}.` : "Not enough data to plan a week yet.";
       if (weekly) { out.evidence.push(...weekly.stats.map((x) => ev(`Week of ${weekly.period.start}: ${x.label}${x.previous ? ` (week before ${x.previous})` : ""}`, x.value))); out.comparison.push(...weekly.changes); }
       if (p) out.interpretation.push(`${p.decision.title}: ${p.decision.reasons.join(" ")}`);
+      out.evidence.push(...strainEvidence(ctx).slice(0, 1));
       for (const x of upcoming.filter((x) => x.type !== "rest").slice(0, 7)) out.recommendations.push({ key: `session:${x.date}:${x.type}`, area: "session", text: sessionLine(x) });
       out.monitor.push("Sessions completed vs planned: the plan only progresses after a completed week.", "Easy-run heart rate staying under the zone-2 ceiling.");
       break;
@@ -222,6 +297,19 @@ export function answerQuestion(question: string, ctx: CoachContext, forced?: Coa
       break;
     }
     case "marathon": {
+      const race = p?.race;
+      if (race && race.status !== "after-race") {
+        out.direct = `${race.label}${race.goal.name ? ` (${race.goal.name})` : ""} on ${race.goal.date}: ${race.weeksToRace} weeks to go, ${race.weekOfPlan ? `week ${race.weekOfPlan} of your ${race.planWeeks}-week plan, now in ${p!.block.title.toLowerCase()}` : `the plan starts on ${race.planStart}`}.${race.target?.verdict ? ` Your target of ${formatDuration(race.target.seconds)} is ${race.target.verdict}.` : ""}`;
+        if (race.pace) out.evidence.push(ev(`${race.label} pace from current fitness`, `${pace(race.pace.paceSeconds)} (VDOT ${race.pace.vdot}, ${race.pace.certainty} certainty)`), ev(`${race.label} equivalent today`, `${formatDuration(race.pace.equivalentSeconds)}${race.pace.realisticSeconds !== race.pace.equivalentSeconds ? `; ${formatDuration(race.pace.realisticSeconds)} with current endurance` : ""}`));
+        if (race.target) out.evidence.push(ev("Target", `${formatDuration(race.target.seconds)}: needs VDOT ${race.target.requiredVdot}`));
+        out.evidence.push(ev("Weekly distance, last 4 weeks", `${n.weekly4w.toFixed(1)} km`), ev("Longest run, 8 weeks", `${n.longest8w.toFixed(1)} km`, "garmin"));
+        out.comparison.push(`Plan: ${race.phases.map((x) => `${race.phaseTitles[x.phase]} ${x.weeks} wk`).join(" → ")}.`);
+        if (race.target) out.interpretation.push(race.target.note);
+        out.interpretation.push(...p!.approach.why.slice(0, 2));
+        out.recommendations.push(...pick("frequency", "rebuild-volume", "benchmark"));
+        out.monitor.push("Weekly distance against the plan's targets.", "Race pace: it updates when a harder effort or the benchmark is recorded.");
+        break;
+      }
       const m = a.potential.find((x) => x.distance === "Marathon")!, half = a.potential.find((x) => x.distance === "Half marathon")!;
       out.direct = p ? `About ${p.horizon.minMonths}–${p.horizon.maxMonths} months of consistent training from a marathon start line, if each phase's criteria are met on time. Endurance readiness for the marathon is ${Math.round(a.endurance.marathon * 100)}% today.` : "Not enough data yet.";
       out.evidence.push(ev("Weekly distance, last 8 weeks", `${a.endurance.weekly8w.toFixed(1)} km (marathon builds typically need 55+ km)`), ev("Longest run, 8 weeks", `${a.endurance.longest8w.toFixed(1)} km (marathon long runs reach 30+ km)`));
@@ -249,11 +337,15 @@ export function answerQuestion(question: string, ctx: CoachContext, forced?: Coa
     case "recovery": {
       const sl = s.recovery.sleep28;
       out.direct = r ? (r.verdict === "unknown" ? "I can't judge this morning: neither HRV nor sleep was recorded last night." : r.verdict === "ready" ? "You are recovered: overnight signals are at or above your baseline." : r.verdict === "easy" ? "Partly recovered: easy training only today." : "Not recovered: rest or very easy today.") : "No daily data.";
+      if (st?.scored) out.direct += ` Recovery score ${st.scored.recovery.score}/100 on ${st.scored.date} (${CONF_WORD[st.scored.recovery.confidence]} confidence; 50 is your usual).`;
+      if (st?.today && st.today.sleep.debtHours >= 5) out.direct += ` You are carrying ${st.today.sleep.debtHours} h of sleep debt over the last week.`;
+      out.evidence.push(...strainEvidence(ctx));
       out.evidence.push(...(r?.signals.map((x) => ev(`${x.label} (60-day baseline ${x.baseline ?? "—"})`, x.value === null ? "not recorded" : `${x.value}${x.unit ? " " + x.unit : ""} · ${x.status}`, "garmin")) ?? []));
       out.evidence.push(ev("Sleep, last 28 nights", `${sl.avgHours?.toFixed(1) ?? "—"} h vs need ${sl.needHours?.toFixed(1) ?? "—"} h; ${sl.nightsUnder7} of ${sl.nights} nights under 7 h`, "garmin"));
       out.comparison.push(`Previous 28 nights: ${s.recovery.sleepPrev28.avgHours?.toFixed(1) ?? "—"} h a night.`, ...s.recovery.response.map((x) => `After ${x.kind} sessions your HRV moves ${x.hrvNextDayZ ?? "—"} SD the next morning; back to baseline in ${x.daysToBaseline ?? "—"} days (${x.sessions} sessions).`));
       out.interpretation.push(...s.drivers.map((d) => `${d.label}: ${d.meaning} (r ${d.r.toFixed(2)}, ${d.n} runs; correlation, not proof).`), ...s.recovery.correlations.slice(0, 2).map((c) => c.meaning));
-      out.interpretation.push("These are Garmin measurements compared with your own baseline, not a medical assessment.");
+      if (st && st.s.strainVsRecovery.r !== null) out.interpretation.push(`${st.s.strainVsRecovery.verdict} Average next-morning recovery by strain level: ${st.s.strainVsRecovery.byLevel.filter((x) => x.meanNextRecovery !== null).map((x) => `${x.level} ${x.meanNextRecovery}`).join(", ")}.`);
+      out.interpretation.push("These are Garmin measurements compared with your own baseline, and Summit scores built from them; not a medical assessment.");
       out.recommendations.push(...pick("sleep", "wear"));
       out.monitor.push("7-day HRV average against baseline.", "Resting heart rate: 3+ bpm above baseline for several days is a signal to ease off.");
       break;
@@ -334,16 +426,45 @@ export function answerQuestion(question: string, ctx: CoachContext, forced?: Coa
   return out;
 }
 
+const SOURCE_NAME: Record<Evidence["source"], string> = { garmin: "Garmin", fit: "FIT file", hevy: "Hevy", summit: "Summit calculation" };
 /** Plain-text rendering in the six-part structure. */
 export function renderAnswer(x: StructuredAnswer): string {
   const parts: string[] = [`**${x.direct}**`];
   if (x.memoryNotes.length) parts.push(x.memoryNotes.map((m) => `• ${m}`).join("\n"));
-  if (x.evidence.length) parts.push(`**Evidence**\n${x.evidence.slice(0, 10).map((e) => `• ${e.label}: ${e.value}`).join("\n")}`);
+  if (x.evidence.length) parts.push(`**Evidence**\n${x.evidence.slice(0, 12).map((e) => `• ${e.label}: ${e.value} (${SOURCE_NAME[e.source]})`).join("\n")}`);
   if (x.comparison.length) parts.push(`**Compared with before**\n${x.comparison.slice(0, 6).map((c) => `• ${c}`).join("\n")}`);
   if (x.interpretation.length) parts.push(`**What it means**\n${x.interpretation.slice(0, 6).map((c) => `• ${c}`).join("\n")}`);
   if (x.recommendations.length) parts.push(`**What to do**\n${x.recommendations.slice(0, 7).map((c, i) => `${i + 1}. ${c.text}`).join("\n")}`);
   if (x.monitor.length) parts.push(`**What to watch next**\n${x.monitor.map((c) => `• ${c}`).join("\n")}`);
+  if (x.limits.length) parts.push(`**What the data can't tell**\n${x.limits.map((c) => `• ${c}`).join("\n")}`);
   return parts.join("\n\n");
+}
+
+/** Recovery score, strain and sleep need for the AI coach: the last 14 days, each value with its source. */
+function scoresFor(ctx: CoachContext) {
+  const s = ctx.state.strain;
+  if (!s) return null;
+  return {
+    note: "Summit calculations from Garmin data: recovery 0–100 where 50 is the athlete's usual; strain is Banister TRIMP of recorded activities only (no all-day heart rate in the API).",
+    sex: `${s.sex} (${s.sexSource})`, maxHr: `${s.maxHr} bpm (${s.maxHrSource})`, coverage: s.coverage,
+    days: s.days.slice(-14).map((d) => ({
+      date: d.date,
+      recovery: d.recovery.score === null ? { score: null, why: d.recovery.notes[0] ?? null } : { score: d.recovery.score, confidence: d.recovery.confidence, inputs: Object.fromEntries(d.recovery.components.filter((c) => c.value !== null).map((c) => [c.key, { value: c.value, usual: c.baseline, z: c.z, source: c.source }])) },
+      strainTrimp: d.strain.trimp, strainLevel: d.strain.level,
+      sleep: { hours: d.sleep.actualHours, needSummit: d.sleep.needHours, needGarmin: d.sleep.garminNeedHours, debt7Nights: d.sleep.debtHours, partialRecording: d.sleep.partial || undefined },
+    })),
+    strainVsRecovery: s.strainVsRecovery, sleepVsPerformance: s.sleepVsPerformance,
+  };
+}
+
+/** The last 14 days of Garmin daily data and the last 6 runs, as recorded (null = not recorded). */
+function recentData(ctx: CoachContext) {
+  const trimp = new Map((ctx.state.strain?.activities ?? []).map((t) => [t.id, t.trimp]));
+  return {
+    source: "garmin (daily) / garmin + FIT (runs); TRIMP is a Summit calculation",
+    days: ctx.metrics.filter((m) => m.date <= ctx.today).slice(-14).map((m) => ({ date: m.date, hrv: m.hrv, restingHr: m.restingHeartRate, sleepHours: m.sleep.durationHours === null ? null : Math.round(m.sleep.durationHours * 100) / 100, sleepScore: m.sleep.score, respiration: m.sleep.respirationRate ?? null, stress: m.stressScore })),
+    runs: ctx.activities.filter((x) => x.type === "running" && x.date <= ctx.today).sort((x, y) => y.date.localeCompare(x.date)).slice(0, 6).map((x) => ({ date: x.date, title: x.title, km: x.distanceKm === null ? null : Math.round(x.distanceKm * 10) / 10, pace: pace(x.avgPaceSecondsPerKm ?? null), avgHr: x.avgHeartRate, trimp: trimp.has(x.id) ? Math.round(trimp.get(x.id) ?? 0) : null, garminLoad: x.trainingLoad === null ? null : Math.round(x.trainingLoad) })),
+  };
 }
 
 /** Only what the mode needs, for the AI coach. */
@@ -354,6 +475,10 @@ export function evidencePack(x: StructuredAnswer, ctx: CoachContext) {
     athlete: { level: a.level, numbers: a.numbers, limiters: a.limiters, strengths: a.strengths, gaps: a.gaps.map((g) => `${g.item}: ${g.why}`) },
     programme: p ? { goal: p.goal, approach: p.approach.title, phase: p.block.title, week: p.block.week, criteria: p.block.criteria, decision: p.decision, thisWeek: p.thisWeek, nextSessions: p.weeks.flatMap((w) => w.sessions).filter((s) => s.date >= ctx.today).slice(0, 6).map((s) => ({ date: s.date, name: s.name, main: s.structure.main, pace: s.structure.pace, hr: s.structure.hr })) } : null,
     insights: ctx.insights.filter((t) => t.resolvedOn === null || t.resolvedOn > shiftDate(ctx.today, -14)).map((t) => ({ title: t.title, status: t.resolvedOn ? "resolved" : t.status, since: t.firstSeen, detail: t.detail, tone: t.tone })),
+    dataLimits: x.limits,
+    scores: scoresFor(ctx),
+    racePlan: p?.race ? { goal: p.race.goal, label: p.race.label, status: p.race.status, weeksToRace: p.race.weeksToRace, weekOfPlan: p.race.weekOfPlan, planWeeks: p.race.planWeeks, planStart: p.race.planStart, phases: p.race.phases.map((ph) => ({ phase: p.race!.phaseTitles[ph.phase], start: ph.start, weeks: ph.weeks })), pace: p.race.pace, target: p.race.target, warnings: p.race.warnings, source: "summit" } : null,
+    recentData: recentData(ctx),
     summitAnalysis: { direct: x.direct, evidence: x.evidence.map(({ label, value, source }) => ({ label, value, source })), comparison: x.comparison, interpretation: x.interpretation, recommendations: x.recommendations, monitor: x.monitor },
     coachingMemory: { notes: x.memoryNotes, recommendations: ctx.memory.slice(0, 20).map((m) => ({ text: m.text, status: m.status, firstGiven: m.firstGiven, lastGiven: m.lastGiven, times: m.times, note: m.note ?? undefined })) },
   };

@@ -15,7 +15,10 @@ import { validateData } from "../src/analytics/quality";
 import { weeklyDistance, runsPerWeek, longestRun, monotonyStrain, consistentWeeks } from "../src/analytics/definitions";
 import { candidateInsights, trackInsights, buildReports, type Candidate } from "../src/analytics/insights";
 import { comparePeriods } from "../src/analytics/compare";
-import { answerQuestion, detectMode, renderAnswer, type CoachContext } from "../src/analytics/coachEngine";
+import { answerQuestion, dataLimits, detectMode, evidencePack, renderAnswer, type CoachContext } from "../src/analytics/coachEngine";
+import { trimpsFor } from "../src/analytics/strain";
+import { Coach, uncitedNumbers } from "../server/coach";
+import { openDatabase, Store } from "../server/db";
 
 const zones = { floors: [100, 120, 140, 160, 180], maxHeartRate: 200, restingHeartRate: 50, lactateThresholdHeartRate: 170, method: "HR_MAX", source: "garmin" as const };
 const TODAY = "2026-11-15"; // a Sunday
@@ -329,4 +332,112 @@ test("without a goal the open-ended programme is unchanged", () => {
   const p = coach(data).programme;
   assert.equal(p.race, null);
   assert.match(p.goal, /marathon/);
+});
+
+// ── AI coach (Phase 3) ────────────────────────────────────────────────────
+/** A full coaching context with strain and recovery, as the server builds it. */
+function coachCtx(data: { activities: Activity[]; metrics: DailyMetric[] }, opts: { today?: string; goal?: RaceGoal | null } = {}): CoachContext {
+  const today = opts.today ?? TODAY;
+  const analysis = analyse({ activities: data.activities, metrics: data.metrics, hrZones: zones, strength: [] });
+  const { trimps, maxHr } = trimpsFor(data.activities, data.metrics, zones, "male");
+  const state = buildState({ analysis, metrics: data.metrics, plans: [], strength: [], today, strain: { trimps, maxHr, sex: "male", sexSource: "default" } });
+  const assessment = assess({ analysis, activities: data.activities, metrics: data.metrics, state, strength: [], today });
+  const programme = buildProgramme({ analysis, assessment, readiness: state.readiness, activities: data.activities, plans: [], history: { blocks: [], evaluations: [] }, today, goal: opts.goal ?? null });
+  return { today, demo: false, analysis, state, assessment, programme, insights: [], reports: [], activities: data.activities, metrics: data.metrics, recentReports: [], residualOf: () => null, memory: [], history: [] };
+}
+/** A stand-in for the Anthropic client: records the request and returns a fixed reply. */
+function fakeClient(reply: { text?: string; stop?: string }) {
+  const calls: { system: { text: string }[]; messages: { content: string }[] }[] = [];
+  const client = { beta: { messages: { stream: (params: never) => { calls.push(params); return { finalMessage: async () => ({ model: "claude-opus-5-5", stop_reason: reply.stop ?? "end_turn", content: reply.text === undefined ? [] : [{ type: "text", text: reply.text }] }) }; } } } };
+  return { client: client as never, calls };
+}
+const tempStore = () => new Store(openDatabase(":memory:"));
+
+test("rule-based answers use the recovery score and strain, with sources, and say what the data cannot tell", () => {
+  const data = history({ perWeek: 4, km: 9, hard: true });
+  const ctx = coachCtx(data);
+  const scored = [...ctx.state.strain!.days].reverse().find((d) => d.recovery.score !== null)!;
+  const rec = answerQuestion("Am I recovering properly?", ctx);
+  assert.equal(rec.mode, "recovery");
+  assert.ok(rec.direct.includes(`Recovery score ${scored.recovery.score}/100 on ${scored.date}`), rec.direct);
+  assert.ok(rec.evidence.some((e) => e.label.startsWith("Recovery score, morning of") && e.source === "summit"));
+  assert.ok(rec.evidence.some((e) => e.label.startsWith("Overnight HRV") && e.source === "garmin"));
+  assert.ok(rec.evidence.some((e) => e.label.startsWith("Strain, 7 days") && e.value.includes("TRIMP")));
+  const text = renderAnswer(rec);
+  assert.match(text, /\(Summit calculation\)/);
+  assert.match(text, /\(Garmin\)/);
+  assert.match(text, /What the data can't tell/, "the synthetic data has fewer than 20 sleep-run pairs, which is stated");
+  // Data up to date and complete: no staleness warning.
+  assert.ok(!rec.limits.some((l) => l.startsWith("No watch data since")));
+});
+
+test("insufficient data is stated plainly: stale watch data, missing HRV, no recovery score", () => {
+  const data = history({ perWeek: 4, km: 9, hard: true });
+  // Five days after the last recorded day.
+  const stale = dataLimits(coachCtx(data, { today: shiftDate(TODAY, 5) }), "daily");
+  assert.ok(stale.some((l) => l === `No watch data since ${TODAY} (5 days): today's recovery and last night's sleep are not known, so advice for today rests on older data.`), stale.join(" | "));
+  // HRV missing on the last 10 nights.
+  const noHrv = { ...data, metrics: data.metrics.map((m, i) => (i >= data.metrics.length - 10 ? { ...m, hrv: null } : m)) };
+  const limits = dataLimits(coachCtx(noHrv), "recovery");
+  assert.ok(limits.some((l) => l.startsWith("Overnight HRV was recorded on only 4 of the last 14 nights")), limits.join(" | "));
+  // Last night: no HRV and no sleep, only resting HR → no score, and the answer says so.
+  const last = data.metrics.length - 1;
+  const blank = { ...data, metrics: data.metrics.map((m, i) => (i === last ? { ...m, hrv: null, sleep: { ...m.sleep, durationHours: null, respirationRate: null } } : m)) };
+  const daily = answerQuestion("Should I run today?", coachCtx(blank));
+  assert.ok(daily.limits.some((l) => l.startsWith(`No recovery score for ${TODAY}`)), daily.limits.join(" | "));
+  assert.ok(renderAnswer(daily).includes("No recovery score for"));
+  // No daily data at all.
+  assert.ok(dataLimits(coachCtx({ ...data, metrics: [] }), "general").includes("No daily health data (HRV, sleep, resting heart rate) has been recorded."));
+});
+
+test("the evidence for the AI coach carries scores, the race plan, recent data and data limits", () => {
+  const data = history({ perWeek: 4, km: 9, hard: true });
+  const ctx = coachCtx(data, { goal: raceGoal() });
+  const answer = answerQuestion("How far am I from race-ready?", ctx);
+  assert.equal(answer.mode, "marathon");
+  assert.match(answer.direct, /^10K \(City 10K\) on 2027-02-14: 13 weeks to go/);
+  type Pack = { scores: { days: { date: string }[] }; racePlan: { goal: RaceGoal; source: string }; recentData: { days: unknown[]; runs: { date: string }[] }; dataLimits: string[] };
+  const pack = evidencePack(answer, ctx) as unknown as Pack;
+  assert.equal(pack.scores.days.length, 14);
+  assert.equal(pack.scores.days.at(-1).date, TODAY);
+  assert.ok("recovery" in pack.scores.days.at(-1)! && "strainTrimp" in pack.scores.days.at(-1)!);
+  assert.equal(pack.racePlan.goal.name, "City 10K");
+  assert.equal(pack.racePlan.source, "summit");
+  assert.equal(pack.recentData.days.length, 14);
+  assert.equal(pack.recentData.runs[0].date >= pack.recentData.runs[1].date, true, "newest run first");
+  assert.deepEqual(pack.dataLimits, answer.limits);
+});
+
+test("citation check: numbers in an AI answer must come from the evidence", () => {
+  const evidence = { hrv: 38, rhr: 59.4, score: 35, pace: "5:39/km", time: "1:59:03", debt: 11.08, date: "2026-11-25" };
+  assert.deepEqual(uncitedNumbers("HRV 38 ms on 2026-11-25 (Garmin), resting HR 59.4, score 35/100, debt 11.1 h, pace 5:39/km, 1:59:03.", evidence), [], "copied and rounded values pass; dates are ignored");
+  assert.deepEqual(uncitedNumbers("1. Run 3 times this week. 2. Sleep 8 h.", evidence), [], "small counts and list numbers are ignored");
+  assert.deepEqual(uncitedNumbers("Your VO2 max is 61.2 and your 10K would be 41:30.", evidence), ["61.2", "41:30"]);
+});
+
+test("the AI coach gets the new evidence and rules; invented numbers are flagged; without a key the rules answer", async () => {
+  const data = history({ perWeek: 4, km: 9, hard: true });
+  const ctx = coachCtx(data);
+  const scored = [...ctx.state.strain!.days].reverse().find((d) => d.recovery.score !== null)!;
+  const honest = fakeClient({ text: `Recovery score ${scored.recovery.score}/100 on ${scored.date} (Summit). Data limits: none that matter.` });
+  const ok = await new Coach(tempStore(), "", "claude-opus-5-5", honest.client).askPersonal("Am I recovering properly?", ctx);
+  assert.equal(ok.engine, "claude");
+  assert.ok(!ok.answer.includes("Summit check"), ok.answer);
+  const sent = honest.calls[0];
+  assert.match(sent.system[0].text, /Cite each number with its date and source/);
+  assert.match(sent.system[0].text, /Data limits/);
+  assert.match(sent.messages.at(-1)!.content, /"scores":\{/);
+  assert.match(sent.messages.at(-1)!.content, /"dataLimits":/);
+  const inventive = fakeClient({ text: `Recovery score ${scored.recovery.score}/100. Your lactate threshold is 171.3 bpm.` });
+  const flagged = await new Coach(tempStore(), "", "claude-opus-5-5", inventive.client).askPersonal("Am I recovering properly?", ctx);
+  assert.match(flagged.answer, /Summit check: 171.3 does not appear in the evidence/);
+  // No API key: the rule-based answer, unchanged.
+  const rules = await new Coach(tempStore(), "", "claude-opus-5-5").askPersonal("Am I recovering properly?", ctx);
+  assert.equal(rules.engine, "rules");
+  assert.equal(rules.answer, renderAnswer(answerQuestion("Am I recovering properly?", ctx)));
+  assert.equal(rules.notice, null);
+  // A refusal falls back to the rule-based answer with a notice.
+  const refused = await new Coach(tempStore(), "", "claude-opus-5-5", fakeClient({ stop: "refusal" }).client).askPersonal("Am I recovering properly?", ctx);
+  assert.equal(refused.engine, "rules");
+  assert.match(refused.notice ?? "", /declined/);
 });
