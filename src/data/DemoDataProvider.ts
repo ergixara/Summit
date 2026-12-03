@@ -125,7 +125,7 @@ export class DemoDataProvider implements DataProvider {
     const day = this.demoToday(today, analysis.end);
     const plans = this.plans.read();
     const state = buildState({ analysis, metrics: d.metrics, plans, strength: d.strength, today: day, strain: this.strainInput(d) });
-    this.coaching = computeCoaching({ analysis, state, activities: d.activities, metrics: d.metrics, strength: d.strength, plans, history: this.coachHistory, previousInsights: this.tracked, quality: validateData(d.activities, d.metrics).report, today: day });
+    this.coaching = computeCoaching({ analysis, state, activities: d.activities, metrics: d.metrics, strength: d.strength, plans, history: this.coachHistory, previousInsights: this.tracked, quality: validateData(d.activities, d.metrics).report, today: day, goal: this.settings().goal });
     this.coachHistory = this.coaching.programme.history;
     this.tracked = this.coaching.insights;
     return structuredClone(this.coaching);

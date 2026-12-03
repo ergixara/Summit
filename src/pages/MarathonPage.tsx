@@ -4,6 +4,7 @@ import { weeklyTotals } from "../analytics/definitions";
 import { Chart } from "../components/Chart";
 import { Icon } from "../components/Icon";
 import { DataState, Section, SourceTag } from "../components/PageUI";
+import { RacePlanCard } from "../components/RacePlan";
 import { WeekSessions } from "../components/Sessions";
 import { BigNumber, GoalBar } from "../components/Viz";
 import { formatDuration, formatPace } from "../lib/dates";
@@ -31,7 +32,7 @@ export function MarathonPage() {
   if (data.loading || data.error || !analysis || !c)
     return (
       <div className="page">
-        <h1>Marathon</h1>
+        <h1>Programme</h1>
         <DataState {...data} empty={!analysis} emptyText="No runs to assess yet." />
         {analysis && !c && <div className="sec"><p className="muted" style={{ margin: 0 }}>{data.analysisError ?? "Building your assessment and programme…"}</p></div>}
       </div>
@@ -43,8 +44,9 @@ export function MarathonPage() {
   return (
     <div className="page">
       <div className="page-heading">
-        <h1>Marathon <small>{p.goal} Assessment and plan recomputed after every sync ({c.asOf}).</small></h1>
+        <h1>Programme <small>{p.goal}. Assessment and plan recomputed after every sync ({c.asOf}).</small></h1>
       </div>
+      {p.race ? <RacePlanCard race={p.race} today={c.asOf} block={p.block} /> : <div className="banner" role="note"><b>No goal race set.</b> The programme builds towards a marathon with no fixed date. <Link to="/settings">Set a goal race</Link> (5K to marathon, date, runs per week) and the plan counts back from race day.</div>}
 
       <div className="cols-hero">
         <section className="sec card-glow">
@@ -61,8 +63,8 @@ export function MarathonPage() {
           <p style={{ margin: "4px 0 0" }}><b>{a.level.label}</b> <span className="small muted">{a.level.detail}</span></p>
         </section>
         <section className="sec">
-          <div className="eyebrow"><Icon name="peak" />Distance to the marathon start line</div>
-          <BigNumber value={`${p.horizon.minMonths}–${p.horizon.maxMonths}`} unit="months" className="mid" />
+          <div className="eyebrow"><Icon name="peak" />{p.race && p.race.status !== "after-race" ? "Time to race day" : "Distance to the marathon start line"}</div>
+          {p.race && p.race.status !== "after-race" ? <BigNumber value={p.race.weeksToRace} digits={0} unit={p.race.weeksToRace === 1 ? "week" : "weeks"} className="mid" /> : <BigNumber value={`${p.horizon.minMonths}–${p.horizon.maxMonths}`} unit="months" className="mid" />}
           <p className="small muted">{p.horizon.note}</p>
           <GoalBar value={Math.round(a.endurance.marathon * 100)} goal={100} max={100} left={`Marathon endurance readiness ${Math.round(a.endurance.marathon * 100)}%`} right={`half ${Math.round(a.endurance.half * 100)}%`} />
         </section>
@@ -83,12 +85,12 @@ export function MarathonPage() {
         </Section>
       </div>
 
-      <Section title="The road to the marathon" note={p.approach.title}>
+      <Section title={p.race && p.race.status !== "after-race" ? `The road to ${p.race.goal.name || `your ${p.race.label.toLowerCase()}`}` : "The road to the marathon"} note={p.approach.title}>
         <ol className="roadmap">
           {p.roadmap.filter((r) => r.status !== "skipped").map((r, i) => (
             <li key={r.key + i} className={`road-${r.status}`}>
               <span className="road-dot" />
-              <div><b>{r.title}</b> <span className="small muted">{r.weeks[0]}–{r.weeks[1]} weeks{r.started ? ` · since ${r.started}` : ""}{r.ended ? ` to ${r.ended}` : ""}</span><div className="small" style={{ color: "var(--soft)" }}>{r.objective}</div>{r.why && r.status !== "current" && <div className="small muted">{r.why}</div>}</div>
+              <div><b>{r.title}</b> <span className="small muted">{r.weeks[0] === r.weeks[1] ? r.weeks[0] : `${r.weeks[0]}–${r.weeks[1]}`} weeks{r.started ? ` · ${r.status === "current" || r.status === "done" ? "since" : "from"} ${r.started}` : ""}{r.ended ? ` to ${r.ended}` : ""}</span><div className="small" style={{ color: "var(--soft)" }}>{r.objective}</div>{r.why && r.status !== "current" && <div className="small muted">{r.why}</div>}</div>
             </li>
           ))}
         </ol>

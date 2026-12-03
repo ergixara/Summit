@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
-import type { Activity, DailyMetric, PlannedWorkout } from "../src/data/types";
+import type { Activity, DailyMetric, PlannedWorkout, RaceGoal } from "../src/data/types";
 import { shiftDate, weekStart } from "../src/lib/dates";
 import { analyse } from "../src/analytics/performance";
 import { buildState } from "../src/analytics/state";
@@ -50,12 +50,12 @@ function history(opts: { end?: string; days?: number; perWeek?: number; km?: num
   return { activities, metrics };
 }
 
-function coach(data: { activities: Activity[]; metrics: DailyMetric[] }, opts: { history?: CoachHistory; plans?: PlannedWorkout[]; today?: string } = {}) {
+function coach(data: { activities: Activity[]; metrics: DailyMetric[] }, opts: { history?: CoachHistory; plans?: PlannedWorkout[]; today?: string; goal?: RaceGoal | null; recovery?: { date: string; score: number | null; confidence: string } | null } = {}) {
   const today = opts.today ?? TODAY;
   const analysis = analyse({ activities: data.activities, metrics: data.metrics, hrZones: zones, strength: [] });
   const state = buildState({ analysis, metrics: data.metrics, plans: opts.plans ?? [], strength: [], today });
   const assessment = assess({ analysis, activities: data.activities, metrics: data.metrics, state, strength: [], today });
-  const programme = buildProgramme({ analysis, assessment, readiness: state.readiness, activities: data.activities, plans: opts.plans ?? [], history: opts.history ?? { blocks: [], evaluations: [] }, today });
+  const programme = buildProgramme({ analysis, assessment, readiness: state.readiness, activities: data.activities, plans: opts.plans ?? [], history: opts.history ?? { blocks: [], evaluations: [] }, today, goal: opts.goal ?? null, recovery: opts.recovery ?? null });
   return { analysis, state, assessment, programme };
 }
 const plansFrom = (sessions: ReturnType<typeof sessionsToPlans>): PlannedWorkout[] => sessions.map((p, i) => ({ ...p, id: i + 1 }));
@@ -254,4 +254,79 @@ test("the pipeline is incremental, re-plans without touching your own or complet
   assert.equal(store.listCoachMessages().filter((m) => m.mode === "plateau").length, 2);
   for (const r of reply.recommendations.filter((x) => !x.key.startsWith("session:"))) assert.ok(store.listMemory().some((m) => m.key === r.key), `remembered ${r.key}`);
   store.db.close();
+});
+
+// ── Goal races (Phase 2) ──────────────────────────────────────────────────
+/** The test runner plus a recent 5 km effort of 22:30 on its last tempo day (VDOT about 43.5), so paces exist. */
+function withEffort(data: { activities: Activity[]; metrics: DailyMetric[] }) {
+  const last = [...data.activities].reverse().find((a) => a.title === "Tempo")!;
+  return { ...data, activities: data.activities.map((a) => (a === last ? { ...a, bestEfforts: { "1000": 262, "1609": 425, "5000": 1350 } } : a)) };
+}
+const raceGoal = (extra: Partial<RaceGoal> = {}): RaceGoal => ({ distance: "10k", date: "2027-02-14", name: "City 10K", runsPerWeek: 4, planWeeks: null, targetSeconds: null, setOn: TODAY, ...extra });
+
+test("with a goal race the phase follows the race calendar, with your runs per week and paces from current fitness", () => {
+  const data = withEffort(history({ perWeek: 4, km: 9, hard: true }));
+  const { programme: p } = coach(data, { goal: raceGoal({ runsPerWeek: 5 }) });
+  // 10K on Sunday 14 Feb; race week 8 Feb; this week 9 Nov → 13 weeks → 14-week plan:
+  // taper 1; 13 × (0.3, 0.2, 0.25, 0.25) = 3.9, 2.6, 3.25, 3.25 → 3, 2, 3, 3 = 11, +2 to remainders 0.9, 0.6 → 4, 3, 3, 3.
+  assert.equal(p.race!.planWeeks, 14);
+  assert.deepEqual(p.race!.phases.map((x) => [x.phase, x.weeks]), [["aerobic-base", 4], ["speed", 3], ["threshold", 3], ["race-specific", 3], ["taper", 1]]);
+  assert.equal(p.block.phase, "aerobic-base", "week 1 of the plan is base");
+  assert.match(p.goal, /10K \(City 10K\) on 2027-02-14/);
+  assert.equal(p.weeks[1].runs, 5, "the chosen runs per week");
+  const easy = p.weeks[1].sessions.find((s) => s.type === "easy")!;
+  const zone = p.paces!.zones[0];
+  assert.equal(easy.structure.paceSeconds, Math.round((zone.fast + zone.slow) / 2), "easy pace target = middle of the Daniels easy band");
+  assert.equal(sessionsToPlans([p.weeks[1]]).find((x) => x.type === "easy")!.targetPaceSecondsPerKm, easy.structure.paceSeconds, "the target reaches the calendar");
+  assert.ok(p.roadmap.every((r) => r.why.includes("week")), "the roadmap is the race calendar");
+});
+
+test("race-specific weeks practise race pace; race week has a tune-up, a shakeout and the race", () => {
+  const data = withEffort(history({ perWeek: 4, km: 9, hard: true, end: "2027-01-24" }));
+  const specific = coach(data, { today: "2027-01-24", goal: raceGoal() }).programme;
+  assert.equal(specific.block.phase, "race-specific");
+  const racePace = specific.weeks.flatMap((w) => w.sessions).find((s) => s.structure.kind === "race-pace")!;
+  assert.ok(racePace, "a race-pace session is planned");
+  assert.equal(racePace.structure.paceSeconds, specific.race!.pace!.paceSeconds, "at 10K pace from current VDOT");
+  const raceWeek = coach(withEffort(history({ perWeek: 4, km: 9, hard: true, end: "2027-02-08" })), { today: "2027-02-08", goal: raceGoal() }).programme;
+  assert.equal(raceWeek.race!.status, "race-week");
+  const sessions = raceWeek.weeks[0].sessions;
+  assert.equal(sessions.find((s) => s.type === "race")?.date, "2027-02-14", "the race is on race day");
+  assert.ok(sessions.some((s) => s.date === "2027-02-13" && s.type === "easy" && s.structure.distanceKm === 3), "3 km shakeout the day before");
+  assert.ok(sessions.some((s) => s.date === "2027-02-10" && s.structure.kind === "race-pace"), "tune-up four days before");
+  assert.ok(!sessions.some((s) => s.type === "long"), "no long run in race week");
+  assert.equal(raceWeek.weeks[1].focus.includes("Race week"), false);
+  assert.ok(raceWeek.weeks[1].sessions.every((s) => !["tempo", "interval", "race"].includes(s.type)), "the week after the race is easy recovery");
+  const after = coach(history({ perWeek: 4, km: 9, hard: true, end: "2027-02-16" }), { today: "2027-02-16", goal: raceGoal() }).programme;
+  assert.equal(after.block.phase, "recovery");
+});
+
+test("a low recovery score replaces the key session; a missed key session is repeated, not stacked", () => {
+  const data = history({ perWeek: 4, km: 9, hard: true });
+  const low = coach(data, { goal: raceGoal(), recovery: { date: TODAY, score: 20, confidence: "high" } }).programme;
+  const base = coach(data, { goal: raceGoal() });
+  // Recovery needs an ongoing block: evaluate the week after the plan started.
+  const next = coach(data, { goal: raceGoal(), history: base.programme.history, recovery: { date: TODAY, score: 20, confidence: "high" } }).programme;
+  assert.equal(next.decision.decision, "recovery");
+  assert.ok(next.decision.reasons[0].includes("recovery score 20/100"));
+  assert.ok(next.decision.signals.some((s) => s.label.startsWith("Recovery score") && s.status === "bad"));
+  assert.ok(low.decision.signals.some((s) => s.label.startsWith("Recovery score")));
+  // A low-confidence or old score is shown but not acted on.
+  const ignored = coach(data, { goal: raceGoal(), history: base.programme.history, recovery: { date: shiftDate(TODAY, -5), score: 20, confidence: "high" } }).programme;
+  assert.notEqual(ignored.decision.decision, "recovery");
+  assert.ok(ignored.decision.signals.some((s) => s.value.includes("too old")));
+  // Last week's coach tempo on Thursday was not run (no run within a day).
+  const thursday = shiftDate(weekStart(TODAY), -4);
+  const plans: PlannedWorkout[] = [{ id: 1, date: thursday, name: "Tempo run", type: "tempo", targetDistanceKm: 9, targetDurationMin: null, targetPaceSecondsPerKm: null, targetHrZone: 4, description: "", objective: "", status: "planned", activityId: null, origin: "coach" }];
+  const skipped = { activities: data.activities.filter((a) => Math.abs(Date.parse(a.date) - Date.parse(thursday)) > 86400000), metrics: data.metrics };
+  const missed = coach(skipped, { goal: raceGoal(), history: base.programme.history, plans }).programme;
+  assert.ok(missed.decision.reasons.some((r) => r.startsWith("Missed tempo run")), missed.decision.reasons.join(" | "));
+  assert.ok(missed.decision.signals.some((s) => s.label.startsWith("Key sessions missed")));
+});
+
+test("without a goal the open-ended programme is unchanged", () => {
+  const data = history({ perWeek: 4, km: 9, hard: true });
+  const p = coach(data).programme;
+  assert.equal(p.race, null);
+  assert.match(p.goal, /marathon/);
 });

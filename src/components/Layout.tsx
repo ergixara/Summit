@@ -9,7 +9,7 @@ import { Icon, type IconName } from "./Icon";
 
 const NAV: { path: string; name: string; hint: string; icon: IconName; tab: boolean }[] = [
   { path: "/", name: "Overview", hint: "Where you are, what next", icon: "home", tab: true },
-  { path: "/marathon", name: "Marathon", hint: "Assessment, programme and progression", icon: "peak", tab: true },
+  { path: "/marathon", name: "Programme", hint: "Goal race, assessment, programme and progression", icon: "peak", tab: true },
   { path: "/plan", name: "Plan", hint: "Calendar with the coach's sessions", icon: "calendar", tab: true },
   { path: "/activities", name: "Activities", hint: "Every run, post-processed", icon: "list", tab: false },
   { path: "/performance", name: "Performance", hint: "Fitness model, paces, mechanics, load", icon: "chart", tab: true },

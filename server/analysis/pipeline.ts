@@ -70,6 +70,13 @@ function loadRaw(store: Store, from?: string, to?: string) {
   return { activities, metrics };
 }
 
+/** The most recent scored recovery morning, for the programme's weekly adaptation. */
+export function latestRecovery(state: State): { date: string; score: number | null; confidence: string } | null {
+  const days = state.strain?.days ?? [];
+  const day = [...days].reverse().find((d) => d.recovery.score !== null) ?? days[days.length - 1];
+  return day ? { date: day.date, score: day.recovery.score, confidence: day.recovery.confidence } : null;
+}
+
 /** Validated data for analysis and for the app: duplicates removed, impossible values treated as missing. Stored records are untouched. */
 export function loadValidated(store: Store, from?: string, to?: string): { data: PersonalData; quality: QualityReport } {
   const raw = loadRaw(store, from, to);
@@ -162,7 +169,7 @@ export function runPostProcessing(store: Store, options: { force?: boolean; time
   try {
     const assessment = assess({ analysis, activities, metrics, state, strength, today });
     const history = store.getMeta<CoachHistory>("coach.history") ?? { blocks: [], evaluations: [] };
-    const programme = buildProgramme({ analysis, assessment, readiness: state.readiness, activities, plans, history, today });
+    const programme = buildProgramme({ analysis, assessment, readiness: state.readiness, activities, plans, history, today, goal: settings.goal, recovery: latestRecovery(state) });
     store.setMeta("coach.history", programme.history);
     const ranToday = activities.some((a) => a.type === "running" && a.date === today);
     planned = store.replaceCoachPlans(ranToday ? shift(today, 1) : today, sessionsToPlans(programme.weeks));

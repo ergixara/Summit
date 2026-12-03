@@ -676,3 +676,17 @@ select option { background: var(--card-solid); }
 .login-card .btn { justify-content: center; padding: 10px; }
 .table-scroll { overflow-x: auto; max-width: 100%; }
 .field { display: grid; gap: 8px; margin-bottom: 12px; }
+.banner:not(.banner-bad):not(.banner-warn) { background: var(--card); border-color: var(--line); color: var(--soft); }
+.race-card { margin-bottom: 16px; }
+.race-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; margin: 4px 0 12px; }
+.race-count { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.1; }
+.race-count b { font-size: 34px; font-weight: 600; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.phasebar { display: flex; gap: 3px; width: 100%; }
+.phasebar .phase { flex-basis: 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 6px 6px 5px; border-radius: 6px; background: var(--card-2); border: 1px solid var(--line); overflow: hidden; }
+.phasebar .phase i { font-style: normal; font-size: 11px; color: var(--soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.phasebar .phase small { font-size: 10.5px; color: var(--muted); }
+.phasebar .phase.is-done { opacity: 0.55; }
+.phasebar .phase.is-current { background: var(--invert-bg); border-color: transparent; }
+.phasebar .phase.is-current i, .phasebar .phase.is-current small { color: var(--invert-text); }
+.goal-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin: 6px 0 10px; }
+.goal-form input, .goal-form select { width: 100%; min-height: 40px; }

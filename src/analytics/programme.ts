@@ -13,10 +13,15 @@
  *   decision  what changed since the last evaluation and why (keep, progress,
  *             reduce, recovery, change next, adjust volume, extend, new phase, pause, resume)
  *
+ * With a goal race (Settings), the phases follow the race plan (racePlan.ts)
+ * counting back from race day instead of the open-ended roadmap, and the weekly
+ * adaptation also uses the recovery score and missed key sessions.
+ *
  * Pure: history in, programme out. The server persists blocks, weekly targets,
  * evaluations and the generated sessions.
  */
-import type { Activity, PlannedWorkout, WorkoutType } from "../data/types.ts";
+import type { Activity, PlannedWorkout, RaceGoal, WorkoutType } from "../data/types.ts";
+import { buildRacePlan, phaseOn, taperFactor, type RacePlan } from "./racePlan.ts";
 import { formatPace, shiftDate, weekStart } from "../lib/dates.ts";
 import type { Assessment } from "./assessment.ts";
 import { isRun, weeklyTotals } from "./definitions.ts";
@@ -26,10 +31,10 @@ import type { Readiness } from "./recovery.ts";
 import type { ClassifiedRun } from "./running.ts";
 import { avg, round, sum } from "./stats.ts";
 
-export const PROGRAMME_VERSION = 1;
+export const PROGRAMME_VERSION = 2;
 
-export type PhaseKey = "rebuild" | "aerobic-base" | "speed" | "threshold" | "half-endurance" | "marathon-base" | "marathon-specific" | "taper" | "recovery";
-export type SessionKind = "easy" | "recovery" | "long" | "progressive-long" | "strides" | "hills" | "tempo" | "threshold-intervals" | "vo2-intervals" | "speed-reps" | "marathon-pace" | "benchmark" | "strength" | "rest";
+export type PhaseKey = "rebuild" | "aerobic-base" | "speed" | "threshold" | "half-endurance" | "marathon-base" | "marathon-specific" | "race-specific" | "taper" | "recovery";
+export type SessionKind = "easy" | "recovery" | "long" | "progressive-long" | "strides" | "hills" | "tempo" | "threshold-intervals" | "vo2-intervals" | "speed-reps" | "marathon-pace" | "race-pace" | "race" | "benchmark" | "strength" | "rest";
 export type DecisionKind = "start" | "keep" | "progress" | "reduce" | "recovery" | "change-next" | "adjust-volume" | "extend-block" | "new-phase" | "pause" | "resume";
 
 export interface WorkoutStructure {
@@ -42,6 +47,8 @@ export interface WorkoutStructure {
   distanceKm: number | null;
   durationMin: number | null;
   pace: string | null;
+  /** Target pace in seconds per km, from your current VDOT (Summit calculation); null when the session is run by effort. */
+  paceSeconds?: number | null;
   hr: string | null;
   develops: string;
   why: string;
@@ -130,6 +137,8 @@ export interface Programme {
   milestone: { title: string; detail: string } | null;
   paces: { source: string; zones: TrainingPace[] } | null;
   history: CoachHistory;
+  /** The goal-race plan when a race is set in Settings. */
+  race: (RacePlan & { phaseTitles: Record<string, string>; adaptations: string[] }) | null;
 }
 
 interface PhaseSpec {
@@ -181,12 +190,15 @@ const PHASES: Record<PhaseKey, PhaseSpec> = {
   "marathon-specific": { title: "Marathon-specific", objective: "Practise marathon pace inside long runs and choose a race 12–16 weeks out.", weeks: [8, 12], capKm: 85, longCapKm: 32, longShare: 0.32, deloadEvery: 4,
     structure: ["Long runs with marathon-pace segments", "Threshold session", "Easy volume"], adaptations: ["Marathon-pace economy and fuelling"],
     keyWorkouts: ["Long run with 2–3 × 5 km at marathon pace"], recovery: "Every 4th week easier.", evaluation: ["Marathon-pace sessions", "Two runs of 30 km or more"] },
+  "race-specific": { title: "Race-specific", objective: "Practise race pace and sharpen for the goal race while weekly distance holds near its peak.", weeks: [2, 6], capKm: 70, longCapKm: 24, longShare: 0.3, deloadEvery: 4,
+    structure: ["One race-pace session", "One supporting quality session (intervals or threshold)", "Long run", "Easy runs"], adaptations: ["Economy and confidence at race pace", "Pacing judgement"],
+    keyWorkouts: ["Race-pace repetitions", "Threshold or interval session"], recovery: "Easy day after each quality day.", evaluation: ["Race-pace sessions completed", "Recovery score", "Weekly distance held"] },
   taper: { title: "Taper", objective: "Arrive at the race fresh: less volume, some intensity kept.", weeks: [2, 3], capKm: 60, longCapKm: 20, longShare: 0.3, deloadEvery: null,
     structure: ["Volume down 20–40%", "Short marathon-pace segments"], adaptations: ["Fatigue clears, fitness stays"], keyWorkouts: ["Marathon-pace tune-up"], recovery: "Mostly easy.", evaluation: ["Readiness", "Freshness"] },
   recovery: { title: "Recovery", objective: "Recover after the marathon before the next cycle.", weeks: [1, 3], capKm: 30, longCapKm: 10, longShare: 0.35, deloadEvery: null,
     structure: ["Rest and easy running"], adaptations: ["Repair"], keyWorkouts: [], recovery: "Easy only.", evaluation: ["Readiness back to baseline"] },
 };
-const ORDER: PhaseKey[] = ["rebuild", "aerobic-base", "speed", "threshold", "half-endurance", "marathon-base", "marathon-specific", "taper", "recovery"];
+const ORDER: PhaseKey[] = ["rebuild", "aerobic-base", "speed", "threshold", "half-endurance", "marathon-base", "marathon-specific", "race-specific", "taper", "recovery"];
 
 const dow = (date: string) => (new Date(date + "T00:00:00Z").getUTCDay() + 6) % 7; // Monday = 0
 const DAY = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -203,6 +215,10 @@ export interface ProgrammeInput {
   plans: PlannedWorkout[];
   history: CoachHistory;
   today: string;
+  /** Goal race from Settings; null = the open-ended marathon roadmap. */
+  goal?: RaceGoal | null;
+  /** Latest morning recovery score (strain.ts), used by the weekly adaptation. */
+  recovery?: { date: string; score: number | null; confidence: string } | null;
 }
 
 /** Exit criteria for a phase, judged on the assessment and the block so far. */
@@ -319,6 +335,8 @@ interface Ctx {
   hrCap: number | null;
   floors: number[] | null;
   a: Assessment;
+  /** Goal race and its pace from current VDOT, when a race is set. */
+  race: { distance: RaceGoal["distance"]; label: string; date: string; name: string; paceS: number | null } | null;
 }
 const easyPace = (x: Ctx) => (x.paces ? band(x.paces[0]) : x.a.numbers.easyPace ? `around ${paceText(x.a.numbers.easyPace + 15)}/km or slower` : "conversational");
 const easyHr = (x: Ctx) => (x.hrCap ? `under ${x.hrCap} bpm (zone 2); slow down or walk hills to stay there` : null);
@@ -326,7 +344,10 @@ const easyHr = (x: Ctx) => (x.hrCap ? `under ${x.hrCap} bpm (zone 2); slow down 
 function session(x: Ctx, date: string, kind: SessionKind, km: number, why: string): Session {
   const z = x.paces;
   const base = { phase: x.phase, blockWeek: x.week, deload: x.deload, why };
-  const s = (type: WorkoutType, name: string, w: Omit<WorkoutStructure, "kind" | "phase" | "blockWeek" | "deload" | "why">): Session => ({ date, type, name, structure: { kind, ...base, ...w } });
+  // Target pace for the calendar: the middle of the session's Daniels pace band.
+  const mid = (i: number) => (z ? Math.round((z[i].fast + z[i].slow) / 2) : null);
+  const defaultPace: Partial<Record<SessionKind, number | null>> = { easy: mid(0), strides: mid(0), hills: mid(0), long: mid(0), "progressive-long": mid(0), recovery: z ? z[0].slow : null, tempo: mid(2), "threshold-intervals": mid(2), "vo2-intervals": mid(3), "speed-reps": mid(4), "marathon-pace": mid(1), "race-pace": x.race?.paceS ?? null, race: x.race?.paceS ?? null };
+  const s = (type: WorkoutType, name: string, w: Omit<WorkoutStructure, "kind" | "phase" | "blockWeek" | "deload" | "why">): Session => ({ date, type, name, structure: { kind, ...base, ...w, paceSeconds: w.paceSeconds ?? defaultPace[kind] ?? null } });
   const dur = (distance: number, paceS: number | null) => (paceS ? Math.round((distance * paceS) / 60) : null);
   const ep = z ? (z[0].fast + z[0].slow) / 2 : x.a.numbers.easyPace;
   switch (kind) {
@@ -351,8 +372,28 @@ function session(x: Ctx, date: string, kind: SessionKind, km: number, why: strin
     }
     case "speed-reps": return s("interval", "200 m repetitions", { objective: "Speed and economy", warmup: "15 min easy + drills", main: `${x.deload ? 6 : 8} × 200 m fast and relaxed`, recoveries: "200 m slow jog between reps", cooldown: "10 min easy", distanceKm: km, durationMin: null, pace: z ? `${Math.round((z[4].fast * 0.2))}–${Math.round(z[4].slow * 0.2)} s per 200 m` : "fast but relaxed, not a sprint", hr: null, develops: "Running economy and leg speed. Full recoveries keep it fast without heavy fatigue." });
     case "marathon-pace": return s("long", "Long run with marathon pace", { objective: "Marathon-specific endurance", warmup: "Easy first third", main: `${km} km: ${x.week <= 2 ? 2 : 3} × 3 km at marathon pace inside the run`, recoveries: "1 km easy between blocks", cooldown: "Easy to the end", distanceKm: km, durationMin: null, pace: z ? `easy ${easyPace(x)}; marathon pace ${band(z[1])}` : "steady blocks", hr: x.floors ? `marathon blocks ${x.floors[2]}–${x.floors[3] - 1} bpm` : null, develops: "Economy and fuelling at the pace you will race." });
+    case "race-pace": {
+      const r = x.race!;
+      const p = r.paceS ? `${paceText(r.paceS - 3)}–${paceText(r.paceS + 3)}/km (${r.label} pace from your current VDOT)` : `${r.label} race effort`;
+      const set = raceReps(r.distance, x.week, x.deload);
+      return s("tempo", `${r.label}-pace session`, { objective: `Practise ${r.label.toLowerCase()} race pace`, warmup: "15 min easy + 4 strides", main: `${set.reps} × ${set.km} km at ${r.label.toLowerCase()} race pace`, recoveries: set.recovery, cooldown: "10 min easy", distanceKm: km, durationMin: null, pace: p, hr: "Run by pace; heart rate rises through each rep", develops: "Economy, pacing judgement and confidence at the speed you will race." });
+    }
+    case "race": {
+      const r = x.race!;
+      return s("race", `Race: ${r.name || r.label}`, { objective: `Goal race: ${r.label}`, warmup: r.distance === "marathon" || r.distance === "half" ? "10 min very easy + 2 strides" : "15 min easy + 4 strides", main: `${r.label}. Start at or slightly slower than ${r.paceS ? `${paceText(r.paceS)}/km` : "goal effort"} for the first part, settle, then race the last part.`, recoveries: null, cooldown: "Walk, then easy jog if you feel like it", distanceKm: km, durationMin: null, pace: r.paceS ? `${paceText(r.paceS)}/km from your current VDOT` : null, hr: null, develops: "The goal." });
+    }
     case "benchmark": return s("race", "Benchmark: 5 km time trial", { objective: "Measure current fitness", warmup: "15 min easy + 4 × 20 s strides", main: "5 km at the fastest pace you can hold evenly. Start controlled, finish hard.", recoveries: null, cooldown: "10 min easy", distanceKm: 8, durationMin: null, pace: x.paces ? `start near ${paceText(x.paces[3].slow)}/km and adjust` : "even, hard effort", hr: "Note your peak heart rate: it checks your zones", develops: "Replaces estimates with a measurement: sets VDOT, training paces, threshold and race potential." });
     case "strength": return s("strength", "Strength for runners", { objective: "Resilience and economy", warmup: "5 min mobility", main: "2–3 rounds: split squats or step-ups 8/leg, single-leg Romanian deadlift 8/leg, calf raises 15 (straight and bent knee), glute bridge 12, side plank 30 s/side", recoveries: "60–90 s between exercises", cooldown: null, distanceKm: null, durationMin: 30, pace: null, hr: null, develops: "Stronger calves, hips and core tolerate more mileage and improve running economy. Kept away from the day before key runs." });
+  }
+}
+
+/** Race-pace repetitions for each goal distance, growing through the phase. */
+function raceReps(distance: RaceGoal["distance"], week: number, deload: boolean): { reps: number; km: number; recovery: string } {
+  switch (distance) {
+    case "5k": return { reps: deload ? 3 : Math.min(6, 4 + Math.floor(week / 2)), km: 1, recovery: "2 min easy jog between reps" };
+    case "10k": return deload ? { reps: 2, km: 2, recovery: "2–3 min easy jog" } : week <= 2 ? { reps: 3, km: 2, recovery: "2–3 min easy jog" } : { reps: 3, km: 3, recovery: "3 min easy jog" };
+    case "half": return deload ? { reps: 2, km: 3, recovery: "3 min easy jog" } : week <= 2 ? { reps: 2, km: 4, recovery: "3 min easy jog" } : { reps: 3, km: 4, recovery: "3 min easy jog" };
+    default: return { reps: deload ? 2 : 3, km: 5, recovery: "1 km easy" };
   }
 }
 
@@ -367,6 +408,7 @@ function qualityKm(kind: SessionKind, x: Ctx): number {
     case "vo2-intervals": return r1(wu + km((x.deload ? 3 : Math.min(6, 4 + Math.floor((x.week - 1) / 2))) * 3, t ? t[3].fast : null) + 1.5);
     case "speed-reps": return r1(wu + 3.2);
     case "benchmark": return 8;
+    case "race-pace": { const set = x.race ? raceReps(x.race.distance, x.week, x.deload) : { reps: 3, km: 2 }; return r1(wu + set.reps * set.km + (set.reps - 1) * 0.5); }
     default: return 0;
   }
 }
@@ -387,12 +429,18 @@ function buildWeek(x: Ctx, start: string, from: string, targetKm: number, runs: 
     case "threshold": quality = x.deload ? ["threshold-intervals"] : w % 2 ? ["threshold-intervals"] : ["tempo"]; extras = w % 2 ? ["strides"] : ["speed-reps"]; break;
     case "half-endurance": case "marathon-base": quality = [w % 2 ? "threshold-intervals" : "tempo"]; extras = ["strides"]; break;
     case "marathon-specific": quality = ["threshold-intervals"]; break;
-    case "taper": quality = ["threshold-intervals"]; break;
+    case "race-specific":
+      quality = x.race?.distance === "5k" ? ["race-pace", "vo2-intervals"] : x.race?.distance === "10k" ? ["race-pace", w % 2 ? "vo2-intervals" : "threshold-intervals"] : ["race-pace", "threshold-intervals"];
+      extras = ["strides"];
+      break;
+    case "taper": quality = x.race ? ["race-pace"] : ["threshold-intervals"]; break;
     default: break;
   }
   if (opts.benchmark) quality = ["benchmark", ...quality.slice(1)];
   if (opts.noQuality) quality = [];
   if (runs <= 3 && quality.length > 1) quality = quality.slice(0, 1);
+  // With a goal race, quality never takes over a low-volume week: the supporting session goes first.
+  if (x.race && quality.length > 1 && sum(quality.map((k) => qualityKm(k, x))) > targetKm * 0.6) quality = quality.slice(0, 1);
   // Place quality sessions away from the long run and from each other.
   const ok = (d: string, taken: string[]) => Math.abs(daysBetween(d, longDate)) >= 2 && taken.every((t) => Math.abs(daysBetween(d, t)) >= 2);
   const qualityDates: string[] = [];
@@ -402,7 +450,7 @@ function buildWeek(x: Ctx, start: string, from: string, targetKm: number, runs: 
     else quality = quality.filter((k) => k !== kind);
   }
   const plan: { date: string; kind: SessionKind; km: number }[] = [];
-  const longKind: SessionKind = x.phase === "marathon-specific" && !x.deload ? "marathon-pace" : ["threshold", "half-endurance", "marathon-base"].includes(x.phase) && x.week % 2 === 0 && !x.deload ? "progressive-long" : "long";
+  const longKind: SessionKind = x.phase === "marathon-specific" && !x.deload ? "marathon-pace" : (["threshold", "half-endurance", "marathon-base"].includes(x.phase) || (x.phase === "race-specific" && x.race?.distance === "half")) && x.week % 2 === 0 && !x.deload ? "progressive-long" : "long";
   if (longDate >= from && !opts.manual.has(longDate)) plan.push({ date: longDate, kind: longKind, km: longKm });
   quality.forEach((kind, i) => plan.push({ date: qualityDates[i], kind, km: qualityKm(kind, x) }));
   const rest = dates.filter((d) => d >= from && !opts.manual.has(d) && !plan.some((p) => p.date === d));
@@ -414,27 +462,47 @@ function buildWeek(x: Ctx, start: string, from: string, targetKm: number, runs: 
   const each = rest.length ? Math.max(3, r1(remaining / rest.length)) : 0;
   rest.forEach((d, i) => plan.push({ date: d, kind: i < extras.length && !x.deload ? extras[i] : i === 0 && extras.length ? extras[0] : "easy", km: each }));
   // A recovery run the day after a hard session when the runs are close together.
-  for (const p of plan) if (p.kind === "easy" && plan.some((q) => ["vo2-intervals", "speed-reps", "tempo", "threshold-intervals", "benchmark"].includes(q.kind) && daysBetween(q.date, p.date) === 1)) { p.kind = "recovery"; p.km = Math.max(3, r1(p.km * 0.75)); }
+  for (const p of plan) if (p.kind === "easy" && plan.some((q) => ["vo2-intervals", "speed-reps", "tempo", "threshold-intervals", "race-pace", "benchmark"].includes(q.kind) && daysBetween(q.date, p.date) === 1)) { p.kind = "recovery"; p.km = Math.max(3, r1(p.km * 0.75)); }
   const why = (p: { kind: SessionKind; date: string }) => {
     if (p.kind === "benchmark") return "Your current paces come from training splits; a real 5 km sets them precisely.";
     if (p.kind === "long" || p.kind === "progressive-long" || p.kind === "marathon-pace") return `Long run on your usual long-run day (${DAY[usual.longDay]}); ${x.deload ? "shortened in this easier week" : `progresses from your recent longest (${x.a.numbers.longest8w.toFixed(1)} km in 8 weeks)`}.`;
+    if (p.kind === "race-pace") return `Race-specific work for your ${x.race?.label.toLowerCase() ?? "goal race"}, at least two days from the long run.`;
     if (["vo2-intervals", "speed-reps", "tempo", "threshold-intervals"].includes(p.kind)) return `Key session of the ${PHASES[x.phase].title.toLowerCase()} phase, at least two days from the long run.`;
     if (p.kind === "recovery") return "The day after a hard session: easy enough to recover.";
     return x.phase === "rebuild" ? "Regular easy running rebuilds tissue tolerance before any intensity." : "Easy volume between key sessions.";
   };
   const sessions = plan.sort((a, b) => a.date.localeCompare(b.date)).map((p) => session(x, p.date, p.kind, p.km, why(p)));
   // Strength: on a quality day (after the run) or an easy day that is not the day before a key run.
-  if (["rebuild", "aerobic-base", "speed", "threshold", "half-endurance"].includes(x.phase)) {
+  if (["rebuild", "aerobic-base", "speed", "threshold", "half-endurance", "race-specific"].includes(x.phase)) {
     const key = new Set(sessions.filter((s) => ["long", "tempo", "interval", "race"].includes(s.type)).map((s) => s.date));
     const runDays = new Set(sessions.map((s) => s.date));
     const offDays = [0, 1, 2, 3, 4, 5, 6].map((i) => shiftDate(start, i)).filter((d) => !runDays.has(d) && !opts.manual.has(d));
     const candidates = [...qualityDates, ...sessions.filter((s) => s.type === "easy").map((s) => s.date), ...offDays].filter((d) => d >= from && !key.has(shiftDate(d, 1)));
-    const count = x.phase === "rebuild" || x.deload ? 1 : 2;
+    const count = x.phase === "rebuild" || x.phase === "race-specific" || x.deload ? 1 : 2;
     const chosen: string[] = [];
     for (const d of candidates) if (chosen.length < count && chosen.every((c) => Math.abs(daysBetween(c, d)) >= 2)) chosen.push(d);
     for (const d of chosen) sessions.push(session(x, d, "strength", 0, `Your last strength session was a while ago; 1–2 short sessions a week support the mileage increase. Placed ${qualityDates.includes(d) ? "after the hard session so hard days stay hard" : "on an easy day, not before a key run"}.`));
   }
   return sessions.sort((a, b) => a.date.localeCompare(b.date) || (a.type === "strength" ? 1 : -1));
+}
+
+/** Race week: a short race-pace tune-up, a shakeout the day before, easy runs, and the race. */
+function raceWeekSessions(x: Ctx, start: string, from: string, raceDate: string, raceKm: number, targetKm: number, runs: number, usual: ReturnType<typeof usualDays>, manual: Set<string>): Session[] {
+  const out: Session[] = [];
+  const ok = (d: string) => d >= from && d >= start && d <= shiftDate(start, 6) && !manual.has(d);
+  if (raceDate >= from) out.push(session(x, raceDate, "race", raceKm, "Race day: everything in the plan has been building to this."));
+  const tune = shiftDate(raceDate, -4);
+  const tuneCtx = { ...x, deload: true };
+  const tuneKm = qualityKm("race-pace", tuneCtx);
+  if (ok(tune)) out.push(session(tuneCtx, tune, "race-pace", tuneKm, "A short race-pace tune-up early in race week keeps you sharp without adding fatigue."));
+  const shake = shiftDate(raceDate, -1);
+  if (ok(shake)) out.push(session(x, shake, "easy", 3, "Short shakeout the day before the race: loosens up, adds no fatigue."));
+  const taken = new Set(out.map((s) => s.date));
+  const easyDays = pickDays(7, usual).map((d) => shiftDate(start, d)).filter((d) => ok(d) && d < shake && !taken.has(d) && Math.abs(daysBetween(d, tune)) >= 1);
+  const count = Math.max(0, Math.min(easyDays.length, runs - out.length));
+  const easyKm = Math.max(3, r1((targetKm - raceKm - tuneKm - 3) / Math.max(1, count)));
+  for (const d of easyDays.slice(0, count)) out.push(session(x, d, "easy", Math.min(easyKm, 8), "Easy running in race week: volume down, legs fresh."));
+  return out.sort((a, b) => a.date.localeCompare(b.date));
 }
 
 export function buildProgramme(input: ProgrammeInput): Programme {
@@ -472,7 +540,21 @@ export function buildProgramme(input: ProgrammeInput): Programme {
   signals.push({ label: "7-day load vs your usual", value: analysis.loadState.status, status: ratioHigh ? "bad" : "neutral" });
   if (drift !== null) signals.push({ label: `Heart-rate drift, last long run (${lastLong!.run.date})`, value: `${drift.toFixed(1)}%`, status: drift < 5 ? "good" : "bad" });
   if (cadenceFade !== null) signals.push({ label: "Cadence change in last long run", value: `${cadenceFade > 0 ? "+" : ""}${cadenceFade.toFixed(1)}%`, status: cadenceFade <= -4 ? "bad" : "neutral" });
+  // Recovery score (Summit, strain.ts): used when recent and at least medium confidence.
+  const rec = input.recovery && input.recovery.score !== null && input.recovery.date >= shiftDate(today, -2) && ["high", "medium"].includes(input.recovery.confidence) ? input.recovery : null;
+  if (input.recovery) signals.push({ label: "Recovery score (Summit)", value: rec ? `${rec.score}/100 on ${rec.date}, ${rec.confidence} confidence` : input.recovery.score === null ? `no score on ${input.recovery.date}` : `${input.recovery.score}/100 on ${input.recovery.date} (not used: ${input.recovery.date < shiftDate(today, -2) ? "too old" : "low confidence"})`, status: !rec ? "neutral" : rec.score! < 40 ? "bad" : rec.score! >= 55 ? "good" : "neutral" });
+  // Key coach sessions in the last 14 days with no run within a day of them.
+  const missedKey = coachPlans.filter((p) => p.date >= shiftDate(thisWeek, -7) && p.date < today && ["tempo", "interval", "long", "race"].includes(p.type) && !activities.some((x) => isRun(x) && Math.abs(daysBetween(p.date, x.date)) <= 1));
+  if (missedKey.length) signals.push({ label: "Key sessions missed, last 2 weeks", value: missedKey.map((p) => `${p.name} (${p.date})`).join(", "), status: "bad" });
   if (easyRecent.length) signals.push({ label: "Easy runs, last 3: avg heart rate", value: `${Math.round(avg(easyRecent.map((r) => r.run.avgHeartRate)) ?? 0)} bpm`, status: "neutral" });
+
+  // ── Goal race ──
+  const goal = input.goal && input.goal.date >= shiftDate(today, -14) ? input.goal : null;
+  const race = goal ? buildRacePlan(goal, today, { vdot: a.vdot ? { value: a.vdot.value, certainty: a.vdot.certainty } : null, weekly4w: n.weekly4w, weekly8w: a.endurance.weekly8w, longest8w: n.longest8w }) : null;
+  const raceActive = !!race && (race.status === "in-plan" || race.status === "race-week");
+  const goalPhaseNow: PhaseKey | null = raceActive ? phaseOn(race!, thisWeek)?.phase ?? null : race?.status === "after-race" ? "recovery" : null;
+  const goalNotes: string[] = [];
+  if (race?.status === "before-plan") goalNotes.push(`Your ${race.label.toLowerCase()} plan starts in the week of ${race.planStart} (${race.planWeeks} weeks before race day). Until then the programme keeps building your base.`);
 
   // ── Current block ──
   let block = history.blocks.find((b) => b.end === null) ?? null;
@@ -482,9 +564,11 @@ export function buildProgramme(input: ProgrammeInput): Programme {
     history.blocks.push(block);
   };
   if (!block) {
-    open(roadmapPhases[0], "Programme started from your fitness assessment.");
+    const first = goalPhaseNow && !(roadmapPhases[0] === "rebuild" && !["race-specific", "marathon-specific", "taper", "recovery"].includes(goalPhaseNow)) ? goalPhaseNow : roadmapPhases[0];
+    const after = race?.status === "after-race";
+    open(first, goalPhaseNow === first ? (after ? `Your ${race!.label.toLowerCase()} on ${race!.goal.date} is done.` : `Race plan for your ${race!.label.toLowerCase()} on ${race!.goal.date}.`) : "Programme started from your fitness assessment.");
     decision = "start";
-    reasons.push(`Started with ${PHASES[roadmapPhases[0]].title.toLowerCase()}: ${approach.why[0]}`);
+    reasons.push(goalPhaseNow === first ? (after ? `Your ${race!.label.toLowerCase()} on ${race!.goal.date} is done: easy running to recover before the next goal.` : `Started with ${PHASES[first].title.toLowerCase()}, week ${race!.weekOfPlan} of your ${race!.planWeeks}-week ${race!.label.toLowerCase()} plan.`) : `Started with ${PHASES[first].title.toLowerCase()}: ${approach.why[0]}`);
   } else if (gap >= 14 && block.phase !== "rebuild") {
     open("rebuild", `No run for ${gap} days.`);
     decision = "resume";
@@ -493,17 +577,30 @@ export function buildProgramme(input: ProgrammeInput): Programme {
     decision = "pause";
     reasons.push(`No run for ${gap} days. The plan is paused at easy running until you are back; the block continues once you run regularly again.`);
   }
+  // With a goal race the phase follows the race calendar, except that a rebuild continues until regular running is back.
+  if (goalPhaseNow && decision !== "resume" && decision !== "pause") {
+    const current = block as Block | null;
+    const late = ["race-specific", "marathon-specific", "taper", "recovery"].includes(goalPhaseNow);
+    const rebuilding = current?.phase === "rebuild" && !late && !criteriaFor("rebuild", a, runs, current.start, today).every((c) => c.met);
+    if (rebuilding) goalNotes.push(`The race plan is in its ${PHASES[goalPhaseNow].title.toLowerCase()} phase, but regular running is not back yet, so the rebuild continues first and the remaining phases are shorter.`);
+    else if (current?.phase !== goalPhaseNow) {
+      const why = race!.status === "after-race" ? `Your ${race!.label.toLowerCase()} on ${race!.goal.date} is done: recover before the next goal.` : `Race plan: week ${race!.weekOfPlan} of ${race!.planWeeks} towards your ${race!.label.toLowerCase()} on ${race!.goal.date}.`;
+      open(goalPhaseNow, why);
+      if (decision === "keep") decision = "new-phase";
+      reasons.push(`${why} The ${PHASES[goalPhaseNow].title.toLowerCase()} phase starts.`);
+    }
+  }
   const b = block as Block;
   const spec = PHASES[b.phase];
   const blockWeek = Math.floor(daysBetween(weekStart(b.start), thisWeek) / 7) + 1;
   const criteria = criteriaFor(b.phase, a, runs, b.start, today);
   const metShare = criteria.length ? criteria.filter((c) => c.met).length / criteria.length : 0;
-  if (decision === "keep" && metShare === 1 && blockWeek > spec.weeks[0]) {
+  if (!goalPhaseNow && decision === "keep" && metShare === 1 && blockWeek > spec.weeks[0]) {
     const next = roadmapPhases[roadmapPhases.indexOf(b.phase) + 1] ?? ORDER[ORDER.indexOf(b.phase) + 1] ?? "aerobic-base";
     open(next, `Exit criteria of ${spec.title.toLowerCase()} met.`);
     decision = "new-phase";
     reasons.push(`All exit criteria of the ${spec.title.toLowerCase()} phase are met (${criteria.map((c) => `${c.label.toLowerCase()} ${c.current}`).join("; ")}), so the ${PHASES[next].title.toLowerCase()} phase starts.`);
-  } else if (decision === "keep" && blockWeek > spec.weeks[1]) {
+  } else if (!goalPhaseNow && decision === "keep" && blockWeek > spec.weeks[1]) {
     decision = "extend-block";
     reasons.push(`Week ${blockWeek} of a phase planned for ${spec.weeks[0]}–${spec.weeks[1]} weeks, and ${criteria.filter((c) => !c.met).map((c) => c.label.toLowerCase()).join(", ")} ${criteria.filter((c) => !c.met).length === 1 ? "is" : "are"} not met yet. The phase continues rather than moving on before the base is there.`);
   }
@@ -518,11 +615,11 @@ export function buildProgramme(input: ProgrammeInput): Programme {
   let firstSessionEasy = false;
   let progressOk = false;
   if (decision === "keep" || decision === "extend-block") {
-    if (readiness?.verdict === "rest" || (hrvZ !== null && hrvZ <= -1.5)) {
+    if (readiness?.verdict === "rest" || (hrvZ !== null && hrvZ <= -1.5) || (rec && rec.score! < 25)) {
       decision = "recovery";
       volumeFactor = 0.8;
       noQuality = true;
-      reasons.push(`Recovery signals are low (${readiness?.reasons.join(" ") ?? ""}). Volume is reduced by 20% and this week's hard session is replaced with easy running.`);
+      reasons.push(`Recovery signals are low (${[rec && rec.score! < 25 ? `recovery score ${rec.score}/100 on ${rec.date}` : "", readiness?.verdict === "rest" ? readiness.reasons.join(" ") : ""].filter(Boolean).join("; ") || `HRV ${hrvZ?.toFixed(1)} SD below baseline`}). Volume is reduced by 20% and this week's hard session is replaced with easy running.`);
     } else if (compliance !== null && compliance < 0.6) {
       decision = "adjust-volume";
       reasons.push(`Last week ${doneLast.length} of ${plannedLast.length} planned runs were done. Volume is reset to what you actually ran plus a small step, instead of stacking missed work onto this week.`);
@@ -530,10 +627,10 @@ export function buildProgramme(input: ProgrammeInput): Programme {
       decision = "reduce";
       volumeFactor = 0.85;
       reasons.push("Your 7-day load is well above your usual range: volume is held back 15% so it can be absorbed.");
-    } else if (readiness?.verdict === "easy") {
+    } else if (readiness?.verdict === "easy" || (rec && rec.score! < 40)) {
       decision = "change-next";
       firstSessionEasy = true;
-      reasons.push(`Readiness says easy only today (${readiness.reasons[0] ?? ""}). The next session is easy; the key session moves later in the week.`);
+      reasons.push(rec && rec.score! < 40 ? `Recovery score ${rec.score}/100 on ${rec.date} (below 40, your usual is 50). The next session is easy; the key session moves later in the week.` : `Readiness says easy only today (${readiness!.reasons[0] ?? ""}). The next session is easy; the key session moves later in the week.`);
     } else if (deload) {
       reasons.push(`Week ${week} is a planned easier week: volume about 75%, the long run shorter, so the last weeks' work is absorbed.`);
     } else if (compliance !== null && compliance >= 0.85 && (kmCompliance ?? 1) >= 0.8) {
@@ -542,6 +639,10 @@ export function buildProgramme(input: ProgrammeInput): Programme {
     } else reasons.push(compliance === null ? "No planned week to compare with yet; the plan continues as designed." : "Last week was partly completed; volume holds at the same level.");
     // Progression is decided on the completed week; a change to the next session does not block it.
     progressOk = compliance !== null && compliance >= 0.85 && (kmCompliance ?? 1) >= 0.8 && ["progress", "change-next", "keep", "extend-block"].includes(decision) && !deload;
+    if (missedKey.length) {
+      progressOk = false;
+      reasons.push(`Missed ${missedKey.map((p) => `${p.name.toLowerCase()} (${p.date})`).join(", ")}. Missed sessions are not squeezed into this week; the next key session repeats that level instead of progressing.`);
+    }
     if (progressOk && decision === "change-next") reasons.push(`Last week was completed (${doneLast.length}/${plannedLast.length} runs), so weekly volume still steps up.`);
     if (drift !== null && drift >= 5 && lastLong && lastLong.run.date > shiftDate(today, -10)) reasons.push(`Heart-rate drift on your last long run was ${drift.toFixed(1)}% (over 5%): the long run is not extended this week.`);
     if (cadenceFade !== null && cadenceFade <= -4) reasons.push(`Cadence fell ${Math.abs(cadenceFade).toFixed(1)}% in the last third of your last long run: form fades with fatigue. Strides and strength work are kept in the plan for this.`);
@@ -555,9 +656,16 @@ export function buildProgramme(input: ProgrammeInput): Programme {
   const prevTarget = cur.targets.find((t) => t.week === lastWeek) ?? null;
   const existing = cur.targets.find((t) => t.week === thisWeek) ?? null;
   const runsTarget = (km: number) => {
+    // With a goal race: the runs per week you chose (at most 4 while rebuilding), as long as each run is at least 3 km.
+    if (goal) return Math.max(3, Math.min(cur.phase === "rebuild" ? Math.min(goal.runsPerWeek, 4) : goal.runsPerWeek, Math.floor(km / 3)));
     const want = cur.phase === "rebuild" ? 3 + (week >= 2 && km >= 18 ? 1 : 0) : km >= 45 ? 5 : 4;
     return Math.max(3, Math.min(want, Math.floor(km / 4)));
   };
+  // Goal races cap weekly distance and the long run at the distance's peak.
+  const capFor = (phase: PhaseKey) => (race ? Math.min(PHASES[phase].capKm, race.spec.peakKm) : PHASES[phase].capKm);
+  const longCapFor = (phase: PhaseKey) => (race ? Math.min(PHASES[phase].longCapKm, race.spec.longPeakKm) : PHASES[phase].longCapKm);
+  // Taper weeks are a share of the peak weekly target reached in this race plan.
+  const peakKm = race ? Math.max(0, ...history.blocks.flatMap((x) => x.targets).filter((t) => t.week >= race.planStart && !t.deload && t.week < (race.phases.find((p) => p.phase === "taper")?.start ?? "9999")).map((t) => t.km)) : 0;
   let target: number;
   if (existing && (decision === "keep" || decision === "progress" || decision === "extend-block" || decision === "change-next")) target = existing.km;
   else if (cur.phase === "rebuild") {
@@ -571,12 +679,21 @@ export function buildProgramme(input: ProgrammeInput): Programme {
     target = deload ? basis * 0.75 : basis + step;
     if (decision === "adjust-volume") target = lastActual * 1.05 + 2;
   }
-  target = Math.round(Math.min(curSpec.capKm, Math.max(10, target * volumeFactor)));
+  target = Math.round(Math.min(capFor(cur.phase), Math.max(10, target * volumeFactor)));
+  if (raceActive && cur.phase === "taper" && peakKm > 0) {
+    target = Math.round(Math.max(10, peakKm * taperFactor(race!, thisWeek) * volumeFactor));
+    changes.push(`Taper: ${Math.round(taperFactor(race!, thisWeek) * 100)}% of your peak week (${peakKm} km).`);
+  }
   const runsThis = runsTarget(target);
   cur.targets = cur.targets.filter((t) => t.week !== thisWeek).concat({ week: thisWeek, km: target, runs: runsThis, deload });
-  const nextWeekNo = week + 1;
-  const nextDeload = curSpec.deloadEvery !== null && nextWeekNo % curSpec.deloadEvery === 0;
-  const nextTarget = Math.round(Math.min(curSpec.capKm, nextDeload ? target * 0.75 : deload ? target / 0.75 : cur.phase === "rebuild" ? target * 1.15 : target + Math.min(target * 0.1, Math.max(2, target * 0.08))));
+  const nextStart = shiftDate(thisWeek, 7);
+  // Next week may fall in the race plan's next phase.
+  const nextPhase: PhaseKey = raceActive && nextStart > race!.raceWeek ? "recovery" : raceActive && cur.phase !== "rebuild" ? phaseOn(race!, nextStart)?.phase ?? cur.phase : cur.phase;
+  const nextWeekNo = nextPhase === cur.phase ? week + 1 : 1;
+  const nextSpec = PHASES[nextPhase];
+  const nextDeload = nextSpec.deloadEvery !== null && nextWeekNo % nextSpec.deloadEvery === 0;
+  let nextTarget = Math.round(Math.min(capFor(nextPhase), nextDeload ? target * 0.75 : deload ? target / 0.75 : cur.phase === "rebuild" ? target * 1.15 : target + Math.min(target * 0.1, Math.max(2, target * 0.08))));
+  if (raceActive && nextPhase === "taper") nextTarget = Math.round(Math.max(10, Math.max(peakKm, cur.phase === "taper" ? 0 : target) * taperFactor(race!, nextStart)));
   if (decision === "progress" && prevTarget) changes.push(`Weekly distance ${prevTarget.km} → ${target} km.`);
   if (decision === "recovery" || decision === "reduce") changes.push(`Weekly distance reduced to ${target} km.`);
   if (decision === "adjust-volume") changes.push(`Weekly distance reset to ${target} km (last week you ran ${lastActual} km).`);
@@ -585,15 +702,18 @@ export function buildProgramme(input: ProgrammeInput): Programme {
   // ── Long run ──
   const longest = Math.max(n.longest8w, ...done.slice(-3).map((w) => w.longest));
   const holdLong = drift !== null && drift >= 5 && lastLong && lastLong.run.date > shiftDate(today, -10);
-  const longFor = (km: number, isDeload: boolean) => {
-    const progressed = holdLong ? longest : cur.phase === "rebuild" ? Math.min(longest + 1, Math.max(6, km * curSpec.longShare)) : longest + 1.5;
-    return r1(Math.max(5, Math.min(curSpec.longCapKm, km * (curSpec.longShare + 0.05), isDeload ? progressed * 0.8 : progressed)));
+  const holdForMissed = missedKey.some((p) => p.type === "long");
+  const longFor = (km: number, isDeload: boolean, phase: PhaseKey = cur.phase) => {
+    const ps = PHASES[phase];
+    const progressed = holdLong || holdForMissed ? longest : phase === "rebuild" ? Math.min(longest + 1, Math.max(6, km * ps.longShare)) : longest + 1.5;
+    return r1(Math.max(5, Math.min(longCapFor(phase), km * (ps.longShare + 0.05), isDeload || phase === "taper" ? progressed * 0.8 : progressed)));
   };
 
   // ── Paces and heart rate ──
   const paces = a.vdot ? trainingPaces(a.vdot.value) : null;
   const zonesOk = a.zones.reliable && analysis.zones;
-  const ctx = (wk: number, dl: boolean): Ctx => ({ phase: cur.phase, week: wk, deload: dl, paces, pacesNote: a.vdot ? `VDOT ${a.vdot.value} (${a.vdot.certainty} certainty)` : "", hrCap: zonesOk ? analysis.zones!.floors[2] - 1 : null, floors: zonesOk ? analysis.zones!.floors : null, a });
+  const raceCtx: Ctx["race"] = race ? { distance: race.goal.distance, label: race.label, date: race.goal.date, name: race.goal.name, paceS: race.pace?.paceSeconds ?? null } : null;
+  const ctx = (wk: number, dl: boolean, phase: PhaseKey = cur.phase): Ctx => ({ phase, week: wk, deload: dl, paces, pacesNote: a.vdot ? `VDOT ${a.vdot.value} (${a.vdot.certainty} certainty)` : "", hrCap: zonesOk ? analysis.zones!.floors[2] - 1 : null, floors: zonesOk ? analysis.zones!.floors : null, a, race: raceCtx });
 
   // ── Sessions ──
   const usual = usualDays(activities, today);
@@ -614,7 +734,10 @@ export function buildProgramme(input: ProgrammeInput): Programme {
   const doneThisWeek = km(runsIn(thisWeek, today));
   const benchmarkDone = runs.some((r) => r.run.date > shiftDate(today, -60) && (r.kind === "race" || /time trial|parkrun|\b5k\b/i.test(r.run.title)));
   const wantBenchmark = !!a.benchmark && !benchmarkDone && !noQuality && readiness?.verdict !== "rest" && (cur.phase !== "rebuild" || week >= 3);
-  let weekSessions = buildWeek(ctx(week, deload), thisWeek, from, target, runsThis, longFor(target, deload), usual, { benchmark: wantBenchmark, noQuality, manual, manualKm, easyFirst: doneThisWeek });
+  const raceKm = race ? round(race.metres / 1000, 1)! : 0;
+  let weekSessions = race && race.status === "race-week"
+    ? raceWeekSessions(ctx(week, false), thisWeek, from, race.goal.date, raceKm, target, runsThis, usual, manual)
+    : buildWeek(ctx(week, deload), thisWeek, from, target, runsThis, longFor(target, deload), usual, { benchmark: wantBenchmark && !(race && race.weeksToRace <= 2), noQuality, manual, manualKm, easyFirst: doneThisWeek });
   if (firstSessionEasy) {
     // Swap the first key session with the next easy day after it.
     const first = weekSessions.find((s) => s.date === from && ["tempo", "interval", "race"].includes(s.type));
@@ -625,12 +748,14 @@ export function buildProgramme(input: ProgrammeInput): Programme {
     }
   }
   if (decision === "pause") weekSessions = weekSessions.filter((s) => s.type !== "long" || (s.structure.distanceKm ?? 0) <= 8);
-  const nextStart = shiftDate(thisWeek, 7);
-  const nextSessions = buildWeek(ctx(nextWeekNo, nextDeload), nextStart, nextStart, nextTarget, runsTarget(nextTarget), longFor(nextTarget, nextDeload), usual, { benchmark: wantBenchmark && !weekSessions.some((s) => s.structure.kind === "benchmark"), noQuality: decision === "pause" || decision === "resume" ? cur.phase !== "rebuild" : false, manual, manualKm, easyFirst: 0 });
-  const focusOf = (dl: boolean) => (dl ? "Easier week: absorb the last weeks" : curSpec.objective);
+  const nextIsRaceWeek = !!race && raceActive && nextStart === race.raceWeek;
+  const nextSessions = nextIsRaceWeek
+    ? raceWeekSessions(ctx(nextWeekNo, false, nextPhase), nextStart, nextStart, race!.goal.date, raceKm, nextTarget, runsTarget(nextTarget), usual, manual)
+    : buildWeek(ctx(nextWeekNo, nextDeload, nextPhase), nextStart, nextStart, nextTarget, runsTarget(nextTarget), longFor(nextTarget, nextDeload, nextPhase), usual, { benchmark: wantBenchmark && !weekSessions.some((s) => s.structure.kind === "benchmark") && !(race && race.weeksToRace <= 3), noQuality: decision === "pause" || decision === "resume" ? cur.phase !== "rebuild" : false, manual, manualKm, easyFirst: 0 });
+  const focusOf = (dl: boolean, phase: PhaseKey = cur.phase) => (dl ? "Easier week: absorb the last weeks" : PHASES[phase].objective);
   const weeks: WeekPlan[] = [
-    { start: thisWeek, blockWeek: week, deload, targetKm: target, runs: runsThis, focus: focusOf(deload), sessions: weekSessions.sort((x, y) => x.date.localeCompare(y.date)) },
-    { start: nextStart, blockWeek: nextWeekNo, deload: nextDeload, targetKm: nextTarget, runs: runsTarget(nextTarget), focus: focusOf(nextDeload), sessions: nextSessions },
+    { start: thisWeek, blockWeek: week, deload, targetKm: target, runs: runsThis, focus: race?.status === "race-week" ? `Race week: ${race.label} on ${race.goal.date}` : focusOf(deload), sessions: weekSessions.sort((x, y) => x.date.localeCompare(y.date)) },
+    { start: nextStart, blockWeek: nextWeekNo, deload: nextDeload, targetKm: nextTarget, runs: runsTarget(nextTarget), focus: nextIsRaceWeek ? `Race week: ${race!.label} on ${race!.goal.date}` : focusOf(nextDeload, nextPhase), sessions: nextSessions },
   ];
 
   // ── This week's progress ──
@@ -650,20 +775,30 @@ export function buildProgramme(input: ProgrammeInput): Programme {
     ...upcoming.map((p, i) => ({ key: p, title: PHASES[p].title, objective: PHASES[p].objective, weeks: PHASES[p].weeks, status: (i === 0 ? "next" : "later") as PhaseView["status"], why: "" })),
     ...(Object.entries(skipped) as [PhaseKey, string][]).filter(([p]) => p !== cur.phase && !pastBlocks.some((x) => x.phase === p)).map(([p, why]) => ({ key: p, title: PHASES[p].title, objective: PHASES[p].objective, weeks: PHASES[p].weeks, status: "skipped" as const, why })),
   ];
+  if (race && (raceActive || race.status === "before-plan")) {
+    // The race plan's own calendar replaces the open-ended roadmap.
+    const firstFuture = race.phases.find((p) => p.start > thisWeek);
+    roadmap.splice(0, roadmap.length, ...race.phases.map((p) => ({
+      key: p.phase as PhaseKey, title: PHASES[p.phase as PhaseKey].title, objective: PHASES[p.phase as PhaseKey].objective, weeks: [p.weeks, p.weeks] as [number, number],
+      status: (p.end < thisWeek ? "done" : p.start <= thisWeek ? "current" : p === firstFuture ? "next" : "later") as PhaseView["status"],
+      why: `${p.weeks} week${p.weeks === 1 ? "" : "s"}, ${p.start} to ${shiftDate(p.end, 6)}`, started: p.start,
+    })));
+  }
   const remaining = [cur.phase, ...upcoming].filter((p) => p !== "recovery");
   const minWeeks = Math.max(0, curSpec.weeks[0] - week + 1) + sum(upcoming.filter((p) => p !== "recovery").map((p) => PHASES[p].weeks[0]));
   const maxWeeks = Math.max(1, curSpec.weeks[1] - week + 1) + sum(upcoming.filter((p) => p !== "recovery").map((p) => PHASES[p].weeks[1]));
   const unmet = criteria.filter((c) => !c.met);
 
+  reasons.push(...goalNotes);
   const evaluation: Evaluation = { date: today, decision, title: DECISION_TITLE[decision], reasons, changes, signals };
   const last = history.evaluations[history.evaluations.length - 1];
   if (!last || last.decision !== decision || last.reasons.join("|") !== reasons.join("|") || weekStart(last.date) !== thisWeek) history.evaluations = [...history.evaluations, evaluation].slice(-120);
 
   return {
     version: PROGRAMME_VERSION, asOf: today,
-    goal: "Run a marathon as fast as your natural ability and sustainable training allow.",
-    approach,
-    horizon: { minMonths: Math.round(minWeeks / 4.35), maxMonths: Math.round(maxWeeks / 4.35), note: `${remaining.length} phases to the marathon start line if each phase's criteria are met in its planned time; breaks, illness and a chosen race date move this.` },
+    goal: race && race.status !== "after-race" ? `${race.label}${race.goal.name ? ` (${race.goal.name})` : ""} on ${race.goal.date}` : "Run a marathon as fast as your natural ability and sustainable training allow.",
+    approach: race && race.status !== "after-race" ? { title: `${race.planWeeks}-week ${race.label.toLowerCase()} plan, counting back from race day`, why: [`Phases follow Daniels' structure: build the aerobic base, then quality work that moves from general to race-specific, then a ${race.phases.find((p) => p.phase === "taper")?.weeks ?? 1}-week taper so you arrive fresh.`, race.pace ? `Paces come from your current fitness (VDOT ${race.pace.vdot}, ${race.pace.certainty} certainty), not from a goal time: you train at the fitness you have.` : "Paces are by effort until a hard effort or the benchmark run gives a VDOT.", `Every week adapts to what you actually ran, your recovery score and any missed sessions; you chose ${race.goal.runsPerWeek} runs a week.`] } : approach,
+    horizon: race && race.status !== "after-race" ? { minMonths: Math.round(race.weeksToRace / 4.35), maxMonths: Math.round(race.weeksToRace / 4.35), note: `${race.weeksToRace} week${race.weeksToRace === 1 ? "" : "s"} to race day (${race.goal.date}); the race plan runs ${race.planWeeks} weeks from ${race.planStart}.` } : { minMonths: Math.round(minWeeks / 4.35), maxMonths: Math.round(maxWeeks / 4.35), note: `${remaining.length} phases to the marathon start line if each phase's criteria are met in its planned time; breaks, illness and a chosen race date move this.` },
     roadmap,
     block: {
       phase: cur.phase, title: curSpec.title, objective: curSpec.objective, start: cur.start, week, weeks: curSpec.weeks,
@@ -676,6 +811,7 @@ export function buildProgramme(input: ProgrammeInput): Programme {
     milestone: unmet.length ? { title: unmet[0].label, detail: `Now ${unmet[0].current}; target ${unmet[0].target}.` } : { title: `Ready to move on from ${curSpec.title.toLowerCase()}`, detail: week < curSpec.weeks[0] ? `After the minimum ${curSpec.weeks[0]} weeks.` : "At the next evaluation." },
     paces: paces ? { source: `VDOT ${a.vdot!.value} from ${a.vdot!.basis} (${a.vdot!.date}); ${a.vdot!.certainty} certainty`, zones: paces } : null,
     history,
+    race: race ? { ...race, phaseTitles: Object.fromEntries(race.phases.map((p) => [p.phase, PHASES[p.phase as PhaseKey].title])), adaptations: goalNotes } : null,
   };
 }
 
@@ -688,8 +824,8 @@ const DECISION_TITLE: Record<DecisionKind, string> = {
 export function sessionsToPlans(weeks: WeekPlan[]): Omit<PlannedWorkout, "id">[] {
   return weeks.flatMap((w) => w.sessions).map((s) => ({
     date: s.date, name: s.name, type: s.type,
-    targetDistanceKm: s.structure.distanceKm, targetDurationMin: s.structure.durationMin, targetPaceSecondsPerKm: null,
-    targetHrZone: s.type === "easy" || s.type === "long" || s.type === "recovery" ? 2 : s.type === "tempo" ? 4 : null,
+    targetDistanceKm: s.structure.distanceKm, targetDurationMin: s.structure.durationMin, targetPaceSecondsPerKm: s.structure.paceSeconds ?? null,
+    targetHrZone: s.type === "easy" || s.type === "long" || s.type === "recovery" ? 2 : s.type === "tempo" && s.structure.kind !== "race-pace" ? 4 : null,
     description: [s.structure.warmup && `Warm-up: ${s.structure.warmup}`, `Main: ${s.structure.main}`, s.structure.recoveries && `Recoveries: ${s.structure.recoveries}`, s.structure.cooldown && `Cool-down: ${s.structure.cooldown}`, s.structure.pace && `Pace: ${s.structure.pace}`, s.structure.hr && `Heart rate: ${s.structure.hr}`].filter(Boolean).join("\n"),
     objective: s.structure.objective, status: "planned" as const, activityId: null, origin: "coach" as const, structure: s.structure,
   }));

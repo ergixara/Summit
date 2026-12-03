@@ -97,7 +97,7 @@ export function validateSettings(input: unknown, today: string): AthleteSettings
     const target = g.targetSeconds ?? null;
     if (target !== null && (typeof target !== "number" || !Number.isFinite(target) || target < 600 || target > 8 * 3600)) throw new HttpError(400, "The target time must be between 10 minutes and 8 hours.");
     const name = typeof g.name === "string" ? g.name.trim().slice(0, 80) : "";
-    goal = { distance: g.distance as RaceGoal["distance"], date: g.date, name, runsPerWeek: runs, planWeeks: weeks as number | null, targetSeconds: target as number | null };
+    goal = { distance: g.distance as RaceGoal["distance"], date: g.date, name, runsPerWeek: runs, planWeeks: weeks as number | null, targetSeconds: target as number | null, setOn: today };
   }
   return { sex: (body.sex as AthleteSettings["sex"]) ?? null, goal };
 }
@@ -276,6 +276,9 @@ export function createSummit(config: Config, overrides: { fetch?: typeof fetch; 
     if (route === "GET /api/settings") return ok(athleteSettings(store));
     if (route === "PUT /api/settings") {
       const settings = validateSettings(await json(req), todayIn(garmin.timezone));
+      // Keep the plan anchored where it started when only details (name, runs, target) change.
+      const previous = athleteSettings(store).goal;
+      if (settings.goal && previous && previous.distance === settings.goal.distance && previous.date === settings.goal.date && previous.planWeeks === settings.goal.planWeeks && previous.setOn) settings.goal.setOn = previous.setOn;
       store.setMeta("settings.athlete", settings);
       analyseAll(true);
       return ok(settings);

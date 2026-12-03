@@ -331,6 +331,8 @@ export interface RaceGoal {
   planWeeks: number | null;
   /** Optional target time; the plan says whether it is realistic. */
   targetSeconds: number | null;
+  /** When the goal was set (server), so the plan's start stays fixed as weeks pass. */
+  setOn?: string | null;
 }
 export interface AthleteSettings {
   /** Selects Banister's TRIMP coefficients; Garmin's Personal API does not report it. Null = not set (male coefficients, labelled). */

@@ -360,6 +360,27 @@ test("HTTP API is local-only, validates input and never returns credentials", as
     assert.deepEqual([answer.body.engine, answer.body.answer], ["rules", "Rule-based answer."]);
     assert.equal((await call("GET", "/api/coach/history")).body.messages.length, 2);
 
+    // Athlete settings: validated, stored, used by the analysis, and a goal's plan start stays fixed.
+    assert.deepEqual((await call("GET", "/api/settings")).body, { sex: null, goal: null });
+    const today = new Date().toISOString().slice(0, 10);
+    const inDays = (n: number) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
+    const goal = { distance: "10k", date: inDays(70), name: "City 10K", runsPerWeek: 4, planWeeks: null, targetSeconds: 2700 };
+    for (const bad of [{ sex: "x", goal: null }, { sex: null, goal: { ...goal, date: inDays(3) } }, { sex: null, goal: { ...goal, distance: "ultra" } }, { sex: null, goal: { ...goal, runsPerWeek: 7 } }, { sex: null, goal: { ...goal, planWeeks: 30 } }, { sex: null, goal: { ...goal, targetSeconds: 60 } }])
+      assert.equal((await call("PUT", "/api/settings", bad)).status, 400, JSON.stringify(bad));
+    const saved = await call("PUT", "/api/settings", { sex: "female", goal });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.body.goal.setOn.length, 10, "the server records when the goal was set");
+    const state = (await call("GET", "/api/analysis/state")).body;
+    assert.equal(state.strain.sex, "female");
+    assert.equal(state.strain.sexSource, "setting");
+    const coaching = (await call("GET", "/api/coaching")).body;
+    assert.equal(coaching.programme.race.goal.name, "City 10K");
+    // Changing only the name keeps the anchor; changing the date resets it.
+    const renamed = await call("PUT", "/api/settings", { sex: "female", goal: { ...goal, name: "Renamed", setOn: "2000-01-01" } });
+    assert.equal(renamed.body.goal.setOn, saved.body.goal.setOn, "a client cannot move the anchor, and a rename keeps it");
+    assert.ok(renamed.body.goal.setOn <= today);
+    assert.deepEqual((await call("PUT", "/api/settings", { sex: null, goal: null })).body, { sex: null, goal: null });
+
     const backup = await call("POST", "/api/backup", {});
     assert.ok(backup.body.bytes > 0 && String(backup.body.file).endsWith(".db"));
   } finally {
