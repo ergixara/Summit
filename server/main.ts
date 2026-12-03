@@ -17,6 +17,7 @@ server.on("error", (error: NodeJS.ErrnoException) => {
 server.listen(config.port, "127.0.0.1", () => {
   const counts = summit.store.counts();
   console.log(`Summit server ready on http://127.0.0.1:${config.port}`);
+  summit.warmStatic();
   console.log(`  data: ${config.dataDir} (${counts.activities} activities, ${counts.days} days)`);
   console.log(`  Garmin key: ${config.garminApiKey ? "configured" : "missing"} · Hevy key: ${config.hevyApiKey ? "configured" : "missing"} · AI coach: ${config.anthropicApiKey ? "configured" : "rule-based only"}`);
   // Bring stored analyses up to date in a worker thread; meanwhile the previous results are served.

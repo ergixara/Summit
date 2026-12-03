@@ -90,8 +90,8 @@ function StrengthView({ widened }: { widened: boolean }) {
                 {exerciseTotals.length ? (
                   <div className="scroll">
                     <table className="t">
-                      <thead><tr><th>Exercise</th><th className="num">Sessions</th><th className="num">Sets</th><th className="num">Reps</th><th className="num">Heaviest</th><th className="num">Last</th></tr></thead>
-                      <tbody>{exerciseTotals.map(([name, t]) => <tr key={name}><td className="capitalize">{name}</td><td className="num">{t.sessions}</td><td className="num">{t.sets}</td><td className="num">{t.reps || "—"}</td><td className="num">{t.maxKg ? `${t.maxKg.toFixed(0)} kg` : "—"}</td><td className="num muted">{t.last}</td></tr>)}</tbody>
+                      <thead><tr><th>Exercise</th><th className="num">Sessions</th><th className="num hide-sm">Sets</th><th className="num hide-sm">Reps</th><th className="num">Heaviest</th><th className="num hide-sm">Last</th></tr></thead>
+                      <tbody>{exerciseTotals.map(([name, t]) => <tr key={name}><td className="capitalize">{name}</td><td className="num">{t.sessions}</td><td className="num hide-sm">{t.sets}</td><td className="num hide-sm">{t.reps || "—"}</td><td className="num">{t.maxKg ? `${t.maxKg.toFixed(0)} kg` : "—"}</td><td className="num muted hide-sm">{t.last}</td></tr>)}</tbody>
                     </table>
                   </div>
                 ) : <EmptyView text="No exercise sets were logged in these sessions." />}
@@ -164,10 +164,10 @@ function StrengthView({ widened }: { widened: boolean }) {
                 <Panel title="Personal records" description={<>Best top-set weight, estimated one-rep max, or reps per exercise <SourceTag source="summit" />.</>}>
                   <div className="overflow-x-auto record-scroll">
                     <table className="data-table">
-                      <thead><tr><th>Exercise</th><th>Record</th><th>Date</th><th>Previous</th></tr></thead>
+                      <thead><tr><th>Exercise</th><th>Record</th><th>Date</th><th className="hide-sm">Previous</th></tr></thead>
                       <tbody>
                         {records.filter((r) => r.kind !== "estimated max").slice(0, 14).map((r) => (
-                          <tr key={r.exercise + r.kind}><td>{r.exercise}</td><td>{r.kind === "reps" ? `${r.value} reps` : `${r.value} kg`}</td><td>{r.date}{r.date > shiftDate(end, -42) && <span className="tag-new">new</span>}</td><td>{r.previous === null ? "—" : r.kind === "reps" ? `${r.previous} reps` : `${r.previous} kg`}</td></tr>
+                          <tr key={r.exercise + r.kind}><td>{r.exercise}</td><td>{r.kind === "reps" ? `${r.value} reps` : `${r.value} kg`}</td><td>{r.date}{r.date > shiftDate(end, -42) && <span className="tag-new">new</span>}</td><td className="hide-sm">{r.previous === null ? "—" : r.kind === "reps" ? `${r.previous} reps` : `${r.previous} kg`}</td></tr>
                         ))}
                       </tbody>
                     </table>
@@ -197,8 +197,8 @@ function StrengthView({ widened }: { widened: boolean }) {
                       </button>
                       {openId === w.id && (
                         <table className="data-table">
-                          <thead><tr><th>Exercise</th><th>Set</th><th>Weight</th><th>Reps</th><th>Other</th></tr></thead>
-                          <tbody>{w.sets.map((s, i) => (<tr key={i}><td>{s.exercise}</td><td>{s.setIndex + 1}{s.setType && s.setType !== "normal" ? ` · ${s.setType}` : ""}</td><td>{s.weightKg === null ? "—" : `${s.weightKg} kg`}</td><td>{s.reps ?? "—"}</td><td>{[s.durationSeconds ? formatDuration(s.durationSeconds) : null, s.distanceM ? `${s.distanceM} m` : null, s.rpe ? `RPE ${s.rpe}` : null].filter(Boolean).join(" · ") || "—"}</td></tr>))}</tbody>
+                          <thead><tr><th>Exercise</th><th>Set</th><th>Weight</th><th>Reps</th><th className="hide-sm">Other</th></tr></thead>
+                          <tbody>{w.sets.map((s, i) => (<tr key={i}><td>{s.exercise}</td><td>{s.setIndex + 1}{s.setType && s.setType !== "normal" ? ` · ${s.setType}` : ""}</td><td>{s.weightKg === null ? "—" : `${s.weightKg} kg`}</td><td>{s.reps ?? "—"}</td><td className="hide-sm">{[s.durationSeconds ? formatDuration(s.durationSeconds) : null, s.distanceM ? `${s.distanceM} m` : null, s.rpe ? `RPE ${s.rpe}` : null].filter(Boolean).join(" · ") || "—"}</td></tr>))}</tbody>
                         </table>
                       )}
                     </div>

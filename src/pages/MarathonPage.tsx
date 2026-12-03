@@ -122,9 +122,9 @@ export function MarathonPage() {
       <Section title="Race potential" note="Equivalent: what your current speed (VDOT) is worth with full distance-specific training. Realistic now: adjusted for your current endurance (a Summit heuristic). Scenario: VDOT +3, an aspiration, not a prediction.">
         <div className="scroll">
           <table className="t">
-            <thead><tr><th>Distance</th><th className="num">Equivalent</th><th className="num">Realistic now</th><th className="num">Endurance readiness</th><th className="num">Scenario</th><th>Note</th></tr></thead>
+            <thead><tr><th>Distance</th><th className="num">Equivalent</th><th className="num">Realistic now</th><th className="num hide-sm">Endurance readiness</th><th className="num hide-sm">Scenario</th><th className="hide-sm">Note</th></tr></thead>
             <tbody>{a.potential.map((x) => (
-              <tr key={x.distance}><td><b>{x.distance}</b></td><td className="num">{x.equivalentSeconds ? formatDuration(x.equivalentSeconds) : "—"}</td><td className="num"><b>{x.realisticSeconds ? formatDuration(x.realisticSeconds) : "—"}</b><div className="small muted">{x.realisticSeconds ? formatPace(x.realisticSeconds / (x.metres / 1000)) : ""}</div></td><td className="num">{x.enduranceReadiness === null ? "—" : `${Math.round(x.enduranceReadiness * 100)}%`}</td><td className="num muted">{x.scenarioSeconds ? formatDuration(x.scenarioSeconds) : "—"}</td><td className="small muted wrap">{x.note}</td></tr>
+              <tr key={x.distance}><td><b>{x.distance}</b></td><td className="num">{x.equivalentSeconds ? formatDuration(x.equivalentSeconds) : "—"}</td><td className="num"><b>{x.realisticSeconds ? formatDuration(x.realisticSeconds) : "—"}</b><div className="small muted">{x.realisticSeconds ? formatPace(x.realisticSeconds / (x.metres / 1000)) : ""}</div></td><td className="num hide-sm">{x.enduranceReadiness === null ? "—" : `${Math.round(x.enduranceReadiness * 100)}%`}</td><td className="num muted hide-sm">{x.scenarioSeconds ? formatDuration(x.scenarioSeconds) : "—"}</td><td className="small muted wrap hide-sm">{x.note}</td></tr>
             ))}</tbody>
           </table>
         </div>

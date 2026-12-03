@@ -12,7 +12,8 @@ import path from "node:path";
 import test from "node:test";
 import { deflateRawSync } from "node:zlib";
 import { Encoder, Profile } from "@garmin/fitsdk";
-import { createSummit, validatePlan } from "../server/app.ts";
+import { compress, createSummit, pickEncoding, validatePlan } from "../server/app.ts";
+import { brotliDecompressSync, gunzipSync } from "node:zlib";
 import { Auth, hashPassword, verifyPassword } from "../server/auth.ts";
 import { readConfig } from "../server/config.ts";
 import { openDatabase, SCHEMA_VERSION, Store } from "../server/db.ts";
@@ -381,6 +382,16 @@ test("HTTP API is local-only, validates input and never returns credentials", as
     assert.ok(renamed.body.goal.setOn <= today);
     assert.deepEqual((await call("PUT", "/api/settings", { sex: null, goal: null })).body, { sex: null, goal: null });
 
+    // Responses are compressed when the client accepts it, and decode to the same data.
+    for (const encoding of ["br", "gzip"]) {
+      const response = await fetch(base + "/api/data", { headers: { "Accept-Encoding": encoding } });
+      assert.equal(response.headers.get("content-encoding"), encoding);
+      assert.equal(response.headers.get("vary"), "Accept-Encoding");
+      assert.ok(Array.isArray((await response.json()).activities));
+    }
+    const small = await fetch(base + "/api/session", { headers: { "Accept-Encoding": "br" } });
+    assert.equal(small.headers.get("content-encoding"), null, "tiny responses are sent as they are");
+
     const backup = await call("POST", "/api/backup", {});
     assert.ok(backup.body.bytes > 0 && String(backup.body.file).endsWith(".db"));
   } finally {
@@ -503,4 +514,18 @@ test("other devices reach Summit only through an allowed host, with a password",
   } finally {
     await on.close();
   }
+});
+
+test("compression picks the best accepted encoding and round-trips", () => {
+  assert.equal(pickEncoding("gzip, deflate, br, zstd"), "br");
+  assert.equal(pickEncoding("gzip, deflate"), "gzip");
+  assert.equal(pickEncoding("br;q=0, gzip"), "gzip", "an encoding refused with q=0 is not used");
+  assert.equal(pickEncoding(undefined), null);
+  assert.equal(pickEncoding("identity"), null);
+  const body = Buffer.from(JSON.stringify({ rows: Array.from({ length: 500 }, (_, i) => ({ i, text: "Summit" })) }));
+  const br = compress(body, "br"), gz = compress(body, "gzip", "max");
+  assert.ok(br.length < body.length / 5 && gz.length < body.length / 4);
+  assert.deepEqual(brotliDecompressSync(br), body);
+  assert.deepEqual(gunzipSync(gz), body);
+  assert.equal(compress(body, null), body);
 });

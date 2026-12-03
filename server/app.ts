@@ -3,7 +3,8 @@
  * address the server by a local host name, and (for browsers) be same-origin.
  * No endpoint ever returns a credential or token.
  */
-import { createReadStream, existsSync, mkdirSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { brotliCompressSync, constants as zlib, gzipSync } from "node:zlib";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import type { PersonalData, PlanDraft, SummitStatus } from "../src/data/types.ts";
@@ -36,6 +37,8 @@ export interface Summit {
   autoSync: () => void;
   /** Re-runs post-processing over everything stored (only changed inputs are recomputed). */
   analyse: () => void;
+  /** Compresses the built app files in the background, so the first phone visit after a restart is not slowed down. */
+  warmStatic: () => void;
   close: () => void;
 }
 
@@ -101,6 +104,25 @@ export function validateSettings(input: unknown, today: string): AthleteSettings
   }
   return { sex: (body.sex as AthleteSettings["sex"]) ?? null, goal };
 }
+
+/**
+ * Response compression. Phones reach Summit through Tailscale, where the JSON
+ * data and the app bundle are most of the wait; brotli shrinks both several-fold.
+ */
+export type Encoding = "br" | "gzip" | null;
+export function pickEncoding(accept: string | string[] | undefined): Encoding {
+  const value = (Array.isArray(accept) ? accept.join(",") : accept ?? "").toLowerCase();
+  const allowed = (name: string) => value.split(",").some((part) => { const [token, ...params] = part.trim().split(";"); return token.trim() === name && !params.some((x) => /^\s*q=0(\.0*)?\s*$/.test(x)); });
+  return allowed("br") ? "br" : allowed("gzip") ? "gzip" : null;
+}
+export function compress(body: Buffer, encoding: Encoding, level: "fast" | "max" = "fast"): Buffer {
+  if (encoding === "br") return brotliCompressSync(body, { params: { [zlib.BROTLI_PARAM_QUALITY]: level === "max" ? 11 : 5, [zlib.BROTLI_PARAM_SIZE_HINT]: body.length } });
+  if (encoding === "gzip") return gzipSync(body, { level: level === "max" ? 9 : 6 });
+  return body;
+}
+/** Bodies smaller than this are sent as they are: compressing them saves nothing. */
+const COMPRESS_MIN = 1024;
+const COMPRESSIBLE = new Set([".html", ".js", ".css", ".json", ".svg", ".txt", ".map"]);
 
 const CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -385,7 +407,26 @@ export function createSummit(config: Config, overrides: { fetch?: typeof fetch; 
     throw new HttpError(404, "Unknown endpoint.");
   }
 
-  function serveStatic(url: URL, res: ServerResponse): boolean {
+  // Compressed copies of built files, made once per file version.
+  const staticCache = new Map<string, { mtime: number; bodies: Partial<Record<"br" | "gzip" | "identity", Buffer>> }>();
+  function warmStatic() {
+    const dir = path.join(dist, "assets");
+    if (!existsSync(dir)) return;
+    const files = [path.join(dist, "index.html"), ...readdirSync(dir).map((f) => path.join(dir, f))].filter((f) => COMPRESSIBLE.has(path.extname(f)));
+    const next = () => {
+      const file = files.shift();
+      if (!file) return;
+      try {
+        const mtime = statSync(file).mtimeMs, raw = readFileSync(file);
+        if (raw.length >= COMPRESS_MIN) staticCache.set(file, { mtime, bodies: { identity: raw, br: compress(raw, "br", "max"), gzip: compress(raw, "gzip", "max") } });
+      } catch {
+        /* A file that cannot be read is served uncompressed on request. */
+      }
+      setImmediate(next);
+    };
+    setImmediate(next);
+  }
+  function serveStatic(url: URL, req: IncomingMessage, res: ServerResponse): boolean {
     if (!existsSync(dist)) return false;
     let relative: string;
     try {
@@ -400,21 +441,32 @@ export function createSummit(config: Config, overrides: { fetch?: typeof fetch; 
       if (path.extname(relative)) return false;
       file = path.join(dist, "index.html"); // Client-side routes.
     }
+    const mtime = statSync(file).mtimeMs;
+    let entry = staticCache.get(file);
+    if (!entry || entry.mtime !== mtime) staticCache.set(file, (entry = { mtime, bodies: { identity: readFileSync(file) } }));
+    const raw = entry.bodies.identity!;
+    const encoding = COMPRESSIBLE.has(path.extname(file)) && raw.length >= COMPRESS_MIN ? pickEncoding(req.headers["accept-encoding"]) : null;
+    const body = encoding ? (entry.bodies[encoding] ??= compress(raw, encoding, "max")) : raw;
     res.writeHead(200, {
       "Content-Type": CONTENT_TYPES[path.extname(file)] ?? "application/octet-stream",
       "Cache-Control": file.includes(`${path.sep}assets${path.sep}`) ? "public, max-age=31536000, immutable" : "no-cache",
       "X-Content-Type-Options": "nosniff",
+      "Vary": "Accept-Encoding",
+      "Content-Length": body.length,
+      ...(encoding ? { "Content-Encoding": encoding } : {}),
     });
-    createReadStream(file).pipe(res);
+    res.end(req.method === "HEAD" ? undefined : body);
     return true;
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
     const url = new URL(req.url ?? "/", "http://localhost");
     const send = (code: number, body: unknown) => {
-      const text = JSON.stringify(body);
-      res.writeHead(code, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Length": Buffer.byteLength(text) });
-      res.end(text);
+      const raw = Buffer.from(JSON.stringify(body));
+      const encoding = raw.length >= COMPRESS_MIN ? pickEncoding(req.headers["accept-encoding"]) : null;
+      const out = compress(raw, encoding);
+      res.writeHead(code, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Vary": "Accept-Encoding", "Content-Length": out.length, ...(encoding ? { "Content-Encoding": encoding } : {}) });
+      res.end(out);
     };
     try {
       const { remote } = guard(req);
@@ -435,7 +487,7 @@ export function createSummit(config: Config, overrides: { fetch?: typeof fetch; 
       if (url.pathname.startsWith("/api/")) {
         const result = await api(req, url);
         send(result.status, result.body);
-      } else if ((req.method !== "GET" && req.method !== "HEAD") || !serveStatic(url, res)) send(404, { error: "Not found." });
+      } else if ((req.method !== "GET" && req.method !== "HEAD") || !serveStatic(url, req, res)) send(404, { error: "Not found." });
     } catch (error) {
       if (error instanceof HttpError || error instanceof SyncRequestError) send(error.status, { error: error.message });
       else if (error instanceof HevyError) send(error.kind === "input" ? 400 : 502, { error: error.message });
@@ -465,5 +517,5 @@ export function createSummit(config: Config, overrides: { fetch?: typeof fetch; 
     }
   }
 
-  return { store, garmin, hevy, coach, handle, autoSync, analyse, close: () => store.db.close() };
+  return { store, garmin, hevy, coach, handle, autoSync, analyse, warmStatic, close: () => store.db.close() };
 }

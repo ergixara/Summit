@@ -134,14 +134,14 @@ export function StrainRecoveryView({ s, now }: { s: StrainRecovery; now: string 
       <Section title="Strain of recent activities" note={<>Banister TRIMP: {METRICS.trimp.formula}. Maximum heart rate from {maxSourceText[s.maxHrSource]}{s.highestRecordedHr !== null ? `; highest recorded ${s.highestRecordedHr} bpm` : ""}.</>}>
         <div className="table-scroll">
           <table className="t">
-            <thead><tr><th>Date</th><th>Activity</th><th className="num">TRIMP</th><th>From</th><th className="num">Rest HR</th></tr></thead>
+            <thead><tr><th>Date</th><th>Activity</th><th className="num">TRIMP</th><th>From</th><th className="num hide-sm">Rest HR</th></tr></thead>
             <tbody>{[...s.activities].sort((x, y) => y.date.localeCompare(x.date)).slice(0, 12).map((a) => (
               <tr key={a.id}>
                 <td className="nowrap">{formatDate(a.date)}</td>
                 <td><Link to={`/activities/${encodeURIComponent(a.id)}`}>{a.title}</Link></td>
                 <td className="num"><b>{a.trimp === null ? "—" : Math.round(a.trimp)}</b></td>
                 <td className="small">{a.method === "stream" ? <><SourceTag source="fit" /> {Math.round((a.coverage ?? 0) * 100)}% of {Math.round(a.minutes)} min</> : a.method === "average" ? <>average HR <span className="muted">(lower bound)</span></> : <span className="muted">no heart rate</span>}</td>
-                <td className="num" title={restSourceText[a.restSource]}>{a.rest}</td>
+                <td className="num hide-sm" title={restSourceText[a.restSource]}>{a.rest}</td>
               </tr>
             ))}</tbody>
           </table>

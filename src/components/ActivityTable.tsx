@@ -16,10 +16,10 @@ export function ActivityTable({ activities, limit }: { activities: Activity[]; l
             <th>Date</th>
             <th>Activity</th>
             <th>Distance</th>
-            <th>Duration</th>
+            <th className="hide-sm">Duration</th>
             <th>Pace</th>
-            <th>Avg HR</th>
-            <th>Load</th>
+            <th className="hide-sm">Avg HR</th>
+            <th className="hide-sm">Load</th>
           </tr>
         </thead>
         <tbody>
@@ -33,10 +33,10 @@ export function ActivityTable({ activities, limit }: { activities: Activity[]; l
                 <span className="activity-type">{a.sport ?? a.type}</span>
               </td>
               <td>{a.distanceKm ? `${displayNumber(a.distanceKm, 1)} km` : "—"}</td>
-              <td>{formatDuration(a.durationSeconds)}</td>
+              <td className="hide-sm">{formatDuration(a.durationSeconds)}</td>
               <td className="whitespace-nowrap">{formatPace(a.avgPaceSecondsPerKm)}</td>
-              <td>{a.avgHeartRate ? `${displayNumber(a.avgHeartRate)} bpm` : "—"}</td>
-              <td>{displayNumber(a.trainingLoad, 0)}</td>
+              <td className="hide-sm">{a.avgHeartRate ? `${displayNumber(a.avgHeartRate)} bpm` : "—"}</td>
+              <td className="hide-sm">{displayNumber(a.trainingLoad, 0)}</td>
             </tr>
           ))}
         </tbody>

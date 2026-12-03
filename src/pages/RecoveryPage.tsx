@@ -86,8 +86,8 @@ export function RecoveryPage() {
             <Section title="How your body responds to each session" note="Measured from your history: next-morning HRV and resting heart rate (in standard deviations, negative is worse), and days until both were back near baseline. Sessions followed by another hard or long run within 3 days are excluded.">
               {state.recovery.response.length ? (
                 <table className="t">
-                  <thead><tr><th>Session</th><th className="num">n</th><th className="num">HRV next day</th><th className="num">RHR next day</th><th className="num">Days back</th><th className="num">≤2 d</th></tr></thead>
-                  <tbody>{state.recovery.response.map((x) => <tr key={x.kind}><td>{x.kind}</td><td className="num">{x.sessions}</td><td className={`num ${(x.hrvNextDayZ ?? 0) <= -0.5 ? "bad" : ""}`}>{x.hrvNextDayZ ?? "—"}</td><td className={`num ${(x.rhrNextDayZ ?? 0) <= -0.5 ? "bad" : ""}`}>{x.rhrNextDayZ ?? "—"}</td><td className="num"><b>{x.daysToBaseline ?? "—"}</b></td><td className="num">{x.within2DaysPct ?? "—"}%</td></tr>)}</tbody>
+                  <thead><tr><th>Session</th><th className="num">n</th><th className="num">HRV next day</th><th className="num hide-sm">RHR next day</th><th className="num">Days back</th><th className="num hide-sm">≤2 d</th></tr></thead>
+                  <tbody>{state.recovery.response.map((x) => <tr key={x.kind}><td>{x.kind}</td><td className="num">{x.sessions}</td><td className={`num ${(x.hrvNextDayZ ?? 0) <= -0.5 ? "bad" : ""}`}>{x.hrvNextDayZ ?? "—"}</td><td className={`num hide-sm ${(x.rhrNextDayZ ?? 0) <= -0.5 ? "bad" : ""}`}>{x.rhrNextDayZ ?? "—"}</td><td className="num"><b>{x.daysToBaseline ?? "—"}</b></td><td className="num hide-sm">{x.within2DaysPct ?? "—"}%</td></tr>)}</tbody>
                 </table>
               ) : <p className="muted">Needs at least 3 isolated sessions of a kind with overnight data around them.</p>}
               <h3 className="sub">Relationships in your data</h3>

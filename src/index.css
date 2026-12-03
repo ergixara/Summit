@@ -690,3 +690,44 @@ select option { background: var(--card-solid); }
 .phasebar .phase.is-current i, .phasebar .phase.is-current small { color: var(--invert-text); }
 .goal-form { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin: 6px 0 10px; }
 .goal-form input, .goal-form select { width: 100%; min-height: 40px; }
+
+/* ── Phones: no sideways scrolling, thumb-sized targets, readable text ── */
+.show-sm { display: none; }
+@media (max-width: 640px) {
+  .hide-sm { display: none !important; }
+  .show-sm { display: inline; }
+  /* Tabs and range buttons wrap onto a second line instead of scrolling sideways. */
+  .tabs, .range-select { flex-wrap: wrap; overflow-x: visible; border-radius: 18px; }
+  .tab, .range-select .btn { flex-shrink: 1; }
+  .btn, .tab, .range-select .btn, .coach-modes .btn, .rec-actions .btn { min-height: 40px; }
+  .rec-actions .btn { padding: 6px 12px; font-size: 12.5px; }
+  .field-label select, .field-label input, .goal-form input, .goal-form select { min-height: 44px; font-size: 16px; }
+  /* Long pills (plan decision signals) wrap instead of pushing the card wider. */
+  .pills .pill, .summary .pill { white-space: normal; text-align: left; }
+  /* Tables fit the card: less important columns are hidden (.hide-sm), the rest wrap. */
+  .t, .data-table { width: 100%; }
+  .t td, .t th, .data-table td, .data-table th { padding: 8px 5px; }
+  .t th, .data-table th { white-space: normal; }
+  /* The 26-week activity grid scales to the screen. */
+  .dotgrid { grid-template-rows: repeat(7, 11px); grid-auto-columns: minmax(0, 1fr); gap: 2px; overflow: visible; }
+  .dotgrid span { width: 100%; height: 11px; }
+  .dotgrid span::before { width: calc(var(--d, 4px) * 0.75); height: calc(var(--d, 4px) * 0.75); }
+  .monthlabels { grid-auto-columns: minmax(0, 1fr); gap: 2px; font-size: 11px; }
+  .monthlabels span { width: auto; }
+  /* Readable small text: nothing under 11 px. */
+  .chart-text { font-size: 11.5px; }
+  .tabbar a, .tabbar button { font-size: 11px; }
+  .weekbar span, .phasebar .phase small, .phasebar .phase i { font-size: 11px; }
+  .small, .note, .chart-note { font-size: 12.5px; }
+  /* The coach conversation scrolls with the page, not inside a small box. */
+  .coach-thread { max-height: none; overflow: visible; }
+  .coach { padding: 15px; }
+  /* The race card's phase bar: names hidden when too narrow, week counts stay. */
+  .phasebar .phase { padding: 5px 4px; }
+}
+@media (max-width: 640px) {
+  .source-tag { font-size: 11px; }
+  .field small, .field > small { font-size: 12px; }
+  /* Month view on phones: the whole day cell is the tap target (opens the day); entries are markers. */
+  .cal-month .cal-entry { pointer-events: none; }
+}

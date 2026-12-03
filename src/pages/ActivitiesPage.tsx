@@ -44,22 +44,22 @@ export function ActivitiesPage() {
       <Section title="Log" note="Verdict: positive (+) and negative (−) findings from each run's post-processing.">
         <div className="scroll">
           <table className="t hover">
-            <thead><tr><th>Date</th><th>Activity</th><th>Type</th><th className="num">Km</th><th className="num">Time</th><th className="num">Pace</th><th className="num">HR</th><th className="num">HR vs exp.</th><th className="num">Load</th><th>Verdict</th></tr></thead>
+            <thead><tr><th>Date</th><th>Activity</th><th className="hide-sm">Type</th><th className="num">Km</th><th className="num hide-sm">Time</th><th className="num">Pace</th><th className="num hide-sm">HR</th><th className="num hide-sm">HR vs exp.</th><th className="num hide-sm">Load</th><th>Verdict</th></tr></thead>
             <tbody>
               {rows.map((a) => {
                 const summary = data.reportSummaries.get(a.id);
                 const classified = kinds.get(a.id);
                 return (
                   <tr key={a.id} onClick={() => open(a.id)} tabIndex={0} onKeyDown={(e) => e.key === "Enter" && open(a.id)}>
-                    <td className="nowrap">{a.date}</td>
+                    <td className="nowrap"><span className="hide-sm">{a.date}</span><span className="show-sm">{a.date.slice(5).replace("-", "/")}</span></td>
                     <td>{a.title}</td>
-                    <td className="muted">{classified ? KIND_LABEL[classified.kind] : a.sport ?? a.type}</td>
+                    <td className="muted hide-sm">{classified ? KIND_LABEL[classified.kind] : a.sport ?? a.type}</td>
                     <td className="num">{a.distanceKm ? a.distanceKm.toFixed(1) : "—"}</td>
-                    <td className="num">{formatDuration(a.durationSeconds)}</td>
+                    <td className="num hide-sm">{formatDuration(a.durationSeconds)}</td>
                     <td className="num">{a.avgPaceSecondsPerKm ? formatPace(a.avgPaceSecondsPerKm).replace(" /km", "") : "—"}</td>
-                    <td className="num">{a.avgHeartRate ?? "—"}</td>
-                    <td className={`num ${summary?.hrResidual == null ? "" : summary.hrResidual < -1 ? "good" : summary.hrResidual > 1 ? "bad" : ""}`}>{summary?.hrResidual == null ? "—" : `${summary.hrResidual > 0 ? "+" : ""}${summary.hrResidual.toFixed(0)}`}</td>
-                    <td className="num">{a.trainingLoad?.toFixed(0) ?? "—"}</td>
+                    <td className="num hide-sm">{a.avgHeartRate ?? "—"}</td>
+                    <td className={`num hide-sm ${summary?.hrResidual == null ? "" : summary.hrResidual < -1 ? "good" : summary.hrResidual > 1 ? "bad" : ""}`}>{summary?.hrResidual == null ? "—" : `${summary.hrResidual > 0 ? "+" : ""}${summary.hrResidual.toFixed(0)}`}</td>
+                    <td className="num hide-sm">{a.trainingLoad?.toFixed(0) ?? "—"}</td>
                     <td className="nowrap">{summary ? <><span className="good">+{summary.positives}</span> <span className="bad">−{summary.negatives}</span></> : <span className="muted">—</span>}</td>
                   </tr>
                 );
