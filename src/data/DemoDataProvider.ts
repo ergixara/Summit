@@ -1,6 +1,8 @@
 import type { DataProvider } from "./DataProvider";
+import { DEFAULT_SETTINGS } from "./types";
 import type {
   Activity,
+  AthleteSettings,
   DailyMetric,
   HeartRateZones,
   LoggedRecommendation,
@@ -12,6 +14,7 @@ import { demoDetail } from "./demoStreams";
 import { analyse, type Analysis } from "../analytics/performance.ts";
 import { buildActivityReport, type ActivityReport } from "../analytics/report.ts";
 import { buildState, type State } from "../analytics/state.ts";
+import { trimpsFor } from "../analytics/strain.ts";
 import { heartRateModel } from "../analytics/model.ts";
 import { askCoach as askServerCoach, type CoachAnswer, type ReportSummary } from "./api.ts";
 import { computeCoaching, type Coaching } from "../analytics/coaching.ts";
@@ -23,6 +26,7 @@ import type { TrackedInsight } from "../analytics/insights.ts";
 const PLANS = "summit.demo.plans.v1";
 const LOG = "summit.demo.recommendations.v1";
 const MEMORY = "summit.demo.coachMemory.v1";
+const SETTINGS = "summit.demo.settings.v1";
 
 /** Browser storage when available; in-memory otherwise (tests, private mode). */
 function stored<T>(key: string): { read: () => T[]; write: (value: T[]) => void } {
@@ -68,10 +72,16 @@ export class DemoDataProvider implements DataProvider {
     this.analysisCache ??= this.data().then((d) => analyse({ activities: d.activities, metrics: d.metrics, hrZones: d.zones, strength: d.strength }));
     return this.analysisCache;
   }
+  /** Demo strain: TRIMP from each activity's average heart rate (demo activities have no real recordings). */
+  private strainInput(d: { activities: Activity[]; metrics: DailyMetric[]; zones: HeartRateZones }) {
+    const sex = this.settings().sex;
+    const { trimps, maxHr } = trimpsFor(d.activities, d.metrics, d.zones, sex ?? "male");
+    return { trimps, maxHr, sex: sex ?? ("male" as const), sexSource: sex ? ("setting" as const) : ("default" as const) };
+  }
   async getState(today: string): Promise<State | null> {
     const [analysis, d] = await Promise.all([this.analysis(), this.data()]);
     // The demo athlete lives at the end of the generated data, whatever today's date is.
-    return buildState({ analysis, metrics: d.metrics, plans: this.plans.read(), strength: d.strength, today: today > analysis.end ? analysis.end : today });
+    return buildState({ analysis, metrics: d.metrics, plans: this.plans.read(), strength: d.strength, today: today > analysis.end ? analysis.end : today, strain: this.strainInput(d) });
   }
   async getActivityReport(id: string): Promise<ActivityReport | null> {
     const [analysis, d] = await Promise.all([this.analysis(), this.data()]);
@@ -90,6 +100,18 @@ export class DemoDataProvider implements DataProvider {
     return this.summaries;
   }
   private plans = stored<PlannedWorkout>(PLANS);
+  private settingsStore = stored<AthleteSettings>(SETTINGS);
+  private settings(): AthleteSettings {
+    return { ...DEFAULT_SETTINGS, ...(this.settingsStore.read()[0] ?? {}) };
+  }
+  async getSettings() {
+    return structuredClone(this.settings());
+  }
+  async saveSettings(settings: AthleteSettings) {
+    this.settingsStore.write([settings]);
+    this.coaching = null;
+    return structuredClone(settings);
+  }
   private memory = stored<MemoryItem>(MEMORY);
   private chat: PastMessage[] = [];
   private coachHistory: CoachHistory = { blocks: [], evaluations: [] };
@@ -102,7 +124,7 @@ export class DemoDataProvider implements DataProvider {
     const [analysis, d] = await Promise.all([this.analysis(), this.data()]);
     const day = this.demoToday(today, analysis.end);
     const plans = this.plans.read();
-    const state = buildState({ analysis, metrics: d.metrics, plans, strength: d.strength, today: day });
+    const state = buildState({ analysis, metrics: d.metrics, plans, strength: d.strength, today: day, strain: this.strainInput(d) });
     this.coaching = computeCoaching({ analysis, state, activities: d.activities, metrics: d.metrics, strength: d.strength, plans, history: this.coachHistory, previousInsights: this.tracked, quality: validateData(d.activities, d.metrics).report, today: day });
     this.coachHistory = this.coaching.programme.history;
     this.tracked = this.coaching.insights;
@@ -118,7 +140,7 @@ export class DemoDataProvider implements DataProvider {
     const [analysis, d] = await Promise.all([this.analysis(), this.data()]);
     const coaching = this.coaching ?? (await this.getCoaching(analysis.end));
     const today = coaching!.asOf;
-    const state = buildState({ analysis, metrics: d.metrics, plans: this.plans.read(), strength: d.strength, today });
+    const state = buildState({ analysis, metrics: d.metrics, plans: this.plans.read(), strength: d.strength, today, strain: this.strainInput(d) });
     const summaries = new Map((await this.getReportSummaries()).map((x) => [x.id, x.hrResidual]));
     const latest = analysis.runs[analysis.runs.length - 1], long = [...analysis.runs].reverse().find((r) => r.kind === "long");
     const ids = [...new Set([activityId, latest?.run.id, long?.run.id].filter((x): x is string => !!x))];

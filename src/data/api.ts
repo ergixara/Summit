@@ -5,6 +5,7 @@ import type { Report } from "../analytics/insights.ts";
 import type { Evidence } from "../analytics/performance.ts";
 import type {
   ActivityDetail,
+  AthleteSettings,
   LoggedRecommendation,
   PersonalData,
   PlanDraft,
@@ -124,6 +125,8 @@ export const askCoach = (body: {
 /** Personal data: the server builds the evidence pack and the answer. */
 export const askPersonalCoach = (question: string, activityId?: string) =>
   api<CoachAnswer>("/api/coach/ask", { body: { question, activityId }, timeoutMs: 180000 });
+export const getSettings = () => api<AthleteSettings>("/api/settings");
+export const saveSettings = (settings: AthleteSettings) => api<AthleteSettings>("/api/settings", { method: "PUT", body: settings, timeoutMs: 120000 });
 export const getCoaching = () => api<Coaching | null>("/api/coaching", { timeoutMs: 60000 });
 export const getReports = () => api<{ reports: Report[] }>("/api/reports").then((r) => r.reports);
 export const getCoachMemory = () => api<{ memory: MemoryItem[] }>("/api/coach/memory").then((r) => r.memory);

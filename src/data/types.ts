@@ -313,7 +313,31 @@ export interface SummitStatus {
   apiVersion?: number;
 }
 /** The API version this build of the app expects from the server. */
-export const API_VERSION = 4;
+export const API_VERSION = 5;
+
+export const GOAL_DISTANCES = ["5k", "10k", "half", "marathon"] as const;
+export type GoalDistance = (typeof GOAL_DISTANCES)[number];
+export const GOAL_METRES: Record<GoalDistance, number> = { "5k": 5000, "10k": 10000, half: 21097.5, marathon: 42195 };
+export const GOAL_LABEL: Record<GoalDistance, string> = { "5k": "5K", "10k": "10K", half: "Half marathon", marathon: "Marathon" };
+/** A goal race chosen by the athlete; the coaching programme plans towards it. */
+export interface RaceGoal {
+  distance: GoalDistance;
+  /** Race day, YYYY-MM-DD. */
+  date: string;
+  name: string;
+  /** Runs per week the athlete can manage, 3–6. */
+  runsPerWeek: number;
+  /** Length of the race-specific plan in weeks (6–24); null = everything from now until race day. */
+  planWeeks: number | null;
+  /** Optional target time; the plan says whether it is realistic. */
+  targetSeconds: number | null;
+}
+export interface AthleteSettings {
+  /** Selects Banister's TRIMP coefficients; Garmin's Personal API does not report it. Null = not set (male coefficients, labelled). */
+  sex: "male" | "female" | null;
+  goal: RaceGoal | null;
+}
+export const DEFAULT_SETTINGS: AthleteSettings = { sex: null, goal: null };
 
 export interface PersonalData {
   activities: Activity[];

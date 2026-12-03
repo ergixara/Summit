@@ -67,5 +67,7 @@ export class PersonalDataProvider implements DataProvider {
   getCoaching = () => server.getCoaching();
   askCoach = (question: string, activityId?: string) => server.askPersonalCoach(question, activityId);
   getCoachMemory = server.getCoachMemory;
+  getSettings = server.getSettings;
+  saveSettings = server.saveSettings;
   coachFeedback = server.sendCoachFeedback;
 }

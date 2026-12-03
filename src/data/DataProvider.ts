@@ -1,5 +1,6 @@
 import type {
   Activity,
+  AthleteSettings,
   ActivityDetail,
   DailyMetric,
   HeartRateZones,
@@ -51,5 +52,8 @@ export interface DataProvider {
   /** Asks the coach; the answer is built from the evidence and coaching memory. */
   askCoach(question: string, activityId?: string): Promise<CoachAnswer>;
   getCoachMemory(): Promise<MemoryItem[]>;
+  /** Athlete settings: TRIMP sex coefficients and the goal race. */
+  getSettings(): Promise<AthleteSettings>;
+  saveSettings(settings: AthleteSettings): Promise<AthleteSettings>;
   coachFeedback(key: string, status: MemoryItem["status"], note?: string): Promise<MemoryItem[]>;
 }

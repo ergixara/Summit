@@ -12,10 +12,10 @@
  * analysis version recomputes them from the stored source data.
  */
 import { createHash } from "node:crypto";
-import type { Activity, DailyMetric, HeartRateZones, PersonalData, PlannedWorkout } from "../../src/data/types.ts";
+import { DEFAULT_SETTINGS, type Activity, type AthleteSettings, type DailyMetric, type HeartRateZones, type PersonalData, type PlannedWorkout } from "../../src/data/types.ts";
 import { analyse } from "../../src/analytics/performance.ts";
 import { buildActivityReport, REPORT_VERSION, type ActivityReport } from "../../src/analytics/report.ts";
-import { buildState, STATE_VERSION, type State } from "../../src/analytics/state.ts";
+import { buildState, STATE_VERSION, type State, type StateInput } from "../../src/analytics/state.ts";
 import { heartRateModel } from "../../src/analytics/model.ts";
 import { validateData, type QualityReport } from "../../src/analytics/quality.ts";
 import { assess, type Assessment } from "../../src/analytics/assessment.ts";
@@ -25,6 +25,32 @@ import type { CoachContext } from "../../src/analytics/coachEngine.ts";
 import { todayIn } from "../config.ts";
 import type { Store } from "../db.ts";
 import { completeDay } from "../garmin/normalize.ts";
+import { activityTrimp, boundsFor, maxHeartRateFor, STRAIN_VERSION, type ActivityTrimp, type Sex } from "../../src/analytics/strain.ts";
+
+export const athleteSettings = (store: Store): AthleteSettings => ({ ...DEFAULT_SETTINGS, ...(store.getMeta<Partial<AthleteSettings>>("settings.athlete") ?? {}) });
+
+/**
+ * TRIMP for every activity, from its stored FIT heart-rate stream when it has one.
+ * Results are cached in the analyses table and recomputed only when the activity,
+ * its heart-rate bounds or the settings change. No network access.
+ */
+export function activityTrimps(store: Store, activities: Activity[], metrics: DailyMetric[], zones: HeartRateZones | null, sex: Sex) {
+  const byDate = new Map(metrics.map((m) => [m.date, m]));
+  const maxHr = maxHeartRateFor(zones?.maxHeartRate ?? null, activities);
+  const parsed = new Map((store.db.prepare("SELECT activity_id, parsed_at FROM activity_details").all() as { activity_id: string; parsed_at: string }[]).map((r) => [r.activity_id, r.parsed_at]));
+  const trimps: ActivityTrimp[] = activities.map((activity) => {
+    const bounds = boundsFor(activity, byDate, zones?.restingHeartRate ?? null, maxHr);
+    const key = hash([STRAIN_VERSION, sex, bounds, activity.avgHeartRate, activity.durationSeconds, activity.movingSeconds, activity.date, activity.title, activity.type, parsed.get(activity.id) ?? null]);
+    if (store.getAnalysisHash("trimp", activity.id) === key) {
+      const cached = store.getAnalysis<ActivityTrimp>("trimp", activity.id);
+      if (cached) return cached.data;
+    }
+    const result = activityTrimp(activity, store.getDetail(activity.id)?.streams ?? null, bounds, sex);
+    store.putAnalysis("trimp", activity.id, STRAIN_VERSION, key, result);
+    return result;
+  });
+  return { trimps, maxHr };
+}
 
 /** Activities and daily records as stored, with daily load and VO2 max filled the same way everywhere. */
 function loadRaw(store: Store, from?: string, to?: string) {
@@ -91,6 +117,14 @@ export function runPostProcessing(store: Store, options: { force?: boolean; time
   const strength = store.listWorkouts();
   const today = options.today ?? todayIn(options.timezone ?? "");
   const analysis = analyse({ activities, metrics, hrZones, strength });
+  const settings = athleteSettings(store);
+  let strainInput: StateInput["strain"];
+  try {
+    const { trimps, maxHr } = activityTrimps(store, activities, metrics, hrZones, settings.sex ?? "male");
+    strainInput = { trimps, maxHr, sex: settings.sex ?? "male", sexSource: settings.sex ? "setting" : "default" };
+  } catch (error) {
+    console.warn("[analysis] strain failed:", error instanceof Error ? error.message : error);
+  }
   const byDate = new Map(metrics.map((m) => [m.date, m]));
   // One personal model for all reports, so every run is judged on the same scale.
   const model = heartRateModel(analysis.runs, metrics, analysis.end, 240, byDate);
@@ -124,7 +158,7 @@ export function runPostProcessing(store: Store, options: { force?: boolean; time
 
   // Coaching: assessment → programme (persisted history, sessions into the calendar) → insights → reports.
   let planned = 0;
-  let state: State = buildState({ analysis, metrics, plans, strength, today });
+  let state: State = buildState({ analysis, metrics, plans, strength, today, strain: strainInput });
   try {
     const assessment = assess({ analysis, activities, metrics, state, strength, today });
     const history = store.getMeta<CoachHistory>("coach.history") ?? { blocks: [], evaluations: [] };
@@ -134,7 +168,7 @@ export function runPostProcessing(store: Store, options: { force?: boolean; time
     planned = store.replaceCoachPlans(ranToday ? shift(today, 1) : today, sessionsToPlans(programme.weeks));
     plans = store.listPlans();
     // The next session shown everywhere comes from the updated calendar.
-    state = buildState({ analysis, metrics, plans, strength, today });
+    state = buildState({ analysis, metrics, plans, strength, today, strain: strainInput });
     const tracked = trackInsights(candidateInsights(analysis, state, assessment, metrics, activities, today), store.getMeta<TrackedInsight[]>("insights.tracked") ?? [], today);
     store.setMeta("insights.tracked", tracked);
     const reports = buildReports({ analysis, state, assessment, programme, tracked, metrics, activities, today });
@@ -144,7 +178,7 @@ export function runPostProcessing(store: Store, options: { force?: boolean; time
   } catch (error) {
     console.warn("[analysis] coaching failed:", error instanceof Error ? error.stack : error);
   }
-  store.putAnalysis("state", "current", STATE_VERSION, hash([STATE_VERSION, analysis.end]), state);
+  store.putAnalysis("state", "current", STATE_VERSION, hash([STATE_VERSION, analysis.end, today]), state);
   store.setMeta("analysis.last", { at: new Date().toISOString(), analysed, skipped });
   return { analysed, skipped, days: metrics.length, ms: Date.now() - started, planned, issues: quality.issues.length };
 }

@@ -56,7 +56,10 @@ export const METRIC_SOURCES: MetricSource[] = [
   { group: "Daily health", metric: "Steps, floors, intensity minutes", source: "garmin", detail: daily },
   { group: "Daily health", metric: "Total and active calories", source: "garmin", detail: daily },
   { group: "Daily health", metric: "Weight and body fat", source: "garmin", detail: "/weight-service/weight/range; only if you log weight in Garmin Connect" },
-  { group: "Daily health", metric: "Recovery score", source: "summit", detail: "Last 7 days of HRV, resting heart rate and sleep against your own 60-day baseline" },
+  { group: "Daily health", metric: "Recovery score (0–100)", source: "summit", detail: "Last night's HRV, resting heart rate, sleep duration and sleep respiration against your own previous 60 days (Recovery page)" },
+  { group: "Daily health", metric: "Sleep need and 7-night sleep debt", source: "summit", detail: "Garmin's usual nightly need plus stated extras after hard days and for debt; debt over complete nights only" },
+  { group: "Daily health", metric: "All-day heart rate", source: "unavailable", detail: "Not in the Personal API, so daily strain counts recorded activities only" },
+  { group: "Training & performance", metric: "TRIMP and daily strain", source: "summit", detail: "Banister TRIMP from each activity's FIT heart-rate stream (else its average heart rate), with that morning's resting heart rate" },
 
   { group: "Training & performance", metric: "VO2 max trend", source: "garmin", detail: "Daily VO2 max endpoint used by Garmin's own client (/metrics-service/metrics/maxmet/daily); falls back to the per-run value" },
   { group: "Training & performance", metric: "Training Effect", source: "garmin", detail: activity },

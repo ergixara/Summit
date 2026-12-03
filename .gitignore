@@ -32,3 +32,4 @@ artifacts/
 *.sln
 *.sw?
 .aider*
+.devdata/

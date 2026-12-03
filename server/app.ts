@@ -7,7 +7,7 @@ import { createReadStream, existsSync, mkdirSync, statSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import type { PersonalData, PlanDraft, SummitStatus } from "../src/data/types.ts";
-import { API_VERSION, PLAN_STATUSES, WORKOUT_TYPES } from "../src/data/types.ts";
+import { API_VERSION, GOAL_DISTANCES, PLAN_STATUSES, WORKOUT_TYPES, type AthleteSettings, type RaceGoal } from "../src/data/types.ts";
 import { Auth } from "./auth.ts";
 import { Coach } from "./coach.ts";
 import { todayIn, type Config } from "./config.ts";
@@ -16,7 +16,7 @@ import { GarminClient } from "./garmin/client.ts";
 import { GarminSync, renormalize, SyncRequestError } from "./garmin/sync.ts";
 import { HevyError, HevySync } from "./hevy.ts";
 import { importLegacySnapshot } from "./legacy.ts";
-import { coachContext, loadPersonalData, runPostProcessing } from "./analysis/pipeline.ts";
+import { athleteSettings, coachContext, loadPersonalData, runPostProcessing } from "./analysis/pipeline.ts";
 
 class HttpError extends Error {
   readonly status: number;
@@ -76,6 +76,30 @@ export function validatePlan(input: unknown): PlanDraft {
     activityId,
     origin: body.origin === "suggestion" ? "suggestion" : "manual",
   };
+}
+
+const MAX_PLAN_DAYS = 2 * 366;
+/** Validates athlete settings from the browser. A goal race must be in the future and within two years. */
+export function validateSettings(input: unknown, today: string): AthleteSettings {
+  const body = (input && typeof input === "object" ? input : {}) as Record<string, unknown>;
+  if (body.sex !== null && body.sex !== "male" && body.sex !== "female") throw new HttpError(400, "Sex must be male, female or not set.");
+  let goal: RaceGoal | null = null;
+  if (body.goal !== null && body.goal !== undefined) {
+    const g = (typeof body.goal === "object" ? body.goal : {}) as Record<string, unknown>;
+    if (!GOAL_DISTANCES.includes(g.distance as never)) throw new HttpError(400, "Choose a race distance: 5K, 10K, half marathon or marathon.");
+    if (!isDate(g.date)) throw new HttpError(400, "The race needs a valid date.");
+    const days = (Date.parse(g.date) - Date.parse(today)) / 86400000;
+    if (days < 7 || days > MAX_PLAN_DAYS) throw new HttpError(400, "The race date must be between one week and two years from today.");
+    const runs = g.runsPerWeek;
+    if (typeof runs !== "number" || !Number.isInteger(runs) || runs < 3 || runs > 6) throw new HttpError(400, "Runs per week must be a whole number from 3 to 6.");
+    const weeks = g.planWeeks ?? null;
+    if (weeks !== null && (typeof weeks !== "number" || !Number.isInteger(weeks) || weeks < 6 || weeks > 24)) throw new HttpError(400, "Plan length must be 6 to 24 weeks, or left open.");
+    const target = g.targetSeconds ?? null;
+    if (target !== null && (typeof target !== "number" || !Number.isFinite(target) || target < 600 || target > 8 * 3600)) throw new HttpError(400, "The target time must be between 10 minutes and 8 hours.");
+    const name = typeof g.name === "string" ? g.name.trim().slice(0, 80) : "";
+    goal = { distance: g.distance as RaceGoal["distance"], date: g.date, name, runsPerWeek: runs, planWeeks: weeks as number | null, targetSeconds: target as number | null };
+  }
+  return { sex: (body.sex as AthleteSettings["sex"]) ?? null, goal };
 }
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -248,6 +272,13 @@ export function createSummit(config: Config, overrides: { fetch?: typeof fetch; 
     if (route === "POST /api/hevy/import") {
       if (!["text/csv", "text/plain"].includes((req.headers["content-type"] ?? "").split(";")[0].trim())) throw new HttpError(415, "Send the CSV export as text/csv.");
       return ok(hevy.importCsv(await readBody(req, 30 * 1024 * 1024)));
+    }
+    if (route === "GET /api/settings") return ok(athleteSettings(store));
+    if (route === "PUT /api/settings") {
+      const settings = validateSettings(await json(req), todayIn(garmin.timezone));
+      store.setMeta("settings.athlete", settings);
+      analyseAll(true);
+      return ok(settings);
     }
     if (route === "GET /api/plans") return ok({ plans: store.listPlans() });
     if (route === "POST /api/plans") {

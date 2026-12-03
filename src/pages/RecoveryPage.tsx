@@ -3,6 +3,7 @@ import { groupingFor, groupSeries } from "../analytics/summaries";
 import { Chart } from "../components/Chart";
 import { DataState, RangeControl, Section } from "../components/PageUI";
 import { Icon } from "../components/Icon";
+import { StrainRecoveryView } from "../components/StrainRecovery";
 import { BigNumber, DeltaPill, GoalBar } from "../components/Viz";
 import { mean } from "../lib/measurements";
 import { earliestDate, inRange, useRange } from "../lib/range";
@@ -34,10 +35,12 @@ export function RecoveryPage() {
   const stages = [["Deep", (m: (typeof days)[number]) => m.sleep.deepMinutes], ["REM", (m: (typeof days)[number]) => m.sleep.remMinutes], ["Light", (m: (typeof days)[number]) => m.sleep.lightMinutes], ["Awake", (m: (typeof days)[number]) => m.sleep.awakeMinutes]] as const;
   return (
     <div className="page">
-      <div className="page-heading"><h1>Recovery <small>Readiness, HRV, resting heart rate and sleep against your own baseline</small></h1></div>
+      <div className="page-heading"><h1>Recovery <small>Recovery score, strain, sleep need and readiness against your own baseline</small></h1></div>
       <DataState {...data} empty={!data.metrics.length} emptyText="No daily health data yet." />
       {analysis && state && (
         <>
+          {state.strain && <StrainRecoveryView s={state.strain} />}
+          <h2 className="section-title">Readiness for training</h2>
           <div className="cols-hero">
             <section className="sec card-glow">
               <div className="next">

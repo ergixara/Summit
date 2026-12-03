@@ -9,7 +9,7 @@
 import type { RunDynamics } from "../../src/analytics/streams.ts";
 import type { Activity, ActivityType, DailyMetric, GarminExerciseSummary, HeartRateZones } from "../../src/data/types.ts";
 
-export const NORMALIZER_VERSION = 1;
+export const NORMALIZER_VERSION = 2;
 type Raw = Record<string, unknown>;
 type Num = number | null;
 
@@ -130,7 +130,8 @@ export function normalizeActivity(input: unknown): Activity {
     bestEfforts: Object.keys(efforts).length ? efforts : null,
     bodyBatteryChange: typeof raw.differenceBodyBattery === "number" && Number.isFinite(raw.differenceBodyBattery) ? raw.differenceBodyBattery : null,
     rpe: null,
-    hasGps: raw.hasPolyline === true,
+    // The Personal API omits hasPolyline; start coordinates show that the activity was recorded with GPS.
+    hasGps: raw.hasPolyline === true || (typeof raw.startLatitude === "number" && typeof raw.startLongitude === "number" && !(raw.startLatitude === 0 && raw.startLongitude === 0)),
     exercises: exercises.length ? exercises : null,
     origin: "garmin-api",
   };

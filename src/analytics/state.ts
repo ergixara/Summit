@@ -12,10 +12,11 @@ import type { Analysis, Evidence, Recommendation, Source } from "./performance.t
 import { readinessOn, recoveryCorrelations, recoveryResponse, sleepSummary, type Correlation, type Readiness, type SessionResponse, type SleepSummary } from "./recovery.ts";
 import { intensityDistribution, KIND_LABEL, raceEstimates, vo2At, type ClassifiedRun } from "./running.ts";
 import { expectedHeartRate } from "./report.ts";
+import { buildStrainRecovery, type ActivityTrimp, type maxHeartRateFor, type Sex, type StrainRecovery } from "./strain.ts";
 import { aerobicTimeline, criticalSpeed, currentVdot, heartRateModel, performanceDrivers, trainingPaces, type Driver, type Effect, type TrainingPace } from "./model.ts";
 import { avg, daysBetween, median, regression, regression2, round, stdev, sum, type Num } from "./stats.ts";
 
-export const STATE_VERSION = 3;
+export const STATE_VERSION = 4;
 
 export interface KeyMetric {
   key: string;
@@ -104,6 +105,8 @@ export interface State {
   drivers: Driver[];
   /** Day-by-day record for the activity grid: running distance and readiness for the last 26 weeks. */
   days: { date: string; km: number; hard: boolean; verdict: Readiness["verdict"] | null }[];
+  /** Strain, recovery score and sleep need (strain.ts); null when the server supplied no activity TRIMP. */
+  strain: StrainRecovery | null;
 }
 
 const paceText = (s: number) => formatPace(s).replace(" /km", "/km");
@@ -153,9 +156,11 @@ export interface StateInput {
   strength: StrengthWorkout[];
   /** Today's date in your timezone; the next session is for today if nothing was recorded today, else tomorrow. */
   today: string;
+  /** Per-activity TRIMP computed on the server from the FIT heart-rate streams, with the settings used. */
+  strain?: { trimps: ActivityTrimp[]; sex: Sex; sexSource: "setting" | "default"; maxHr: ReturnType<typeof maxHeartRateFor> };
 }
 
-export function buildState({ analysis, metrics, plans, strength, today }: StateInput): State {
+export function buildState({ analysis, metrics, plans, strength, today, strain }: StateInput): State {
   const { runs, end, zones, load } = analysis;
   const byDate = new Map(metrics.map((m) => [m.date, m]));
   const lastMetric = metrics.filter((m) => m.date <= today).pop()?.date ?? end;
@@ -358,5 +363,12 @@ export function buildState({ analysis, metrics, plans, strength, today }: StateI
       const today = runs.filter((r) => r.run.date === date);
       return { date, km: round(sum(today.map((r) => r.run.distanceKm ?? 0)), 1)!, hard: today.some((r) => r.hard), verdict: byDate.has(date) ? readinessOn(date, metrics, runs, load, byDate).verdict : null };
     }),
+    strain: strain
+      ? buildStrainRecovery({
+        activities: strain.trimps, metrics, runResiduals: residuals.map((p) => ({ date: p.date, residual: p.value })), sex: strain.sex, sexSource: strain.sexSource, maxHr: strain.maxHr,
+        // The latest day with any data, never a day after today.
+        asOf: [lastMetric, ...strain.trimps.map((t) => t.date)].filter((d) => d <= today).reduce((a, b) => (b > a ? b : a), lastMetric),
+      })
+      : null,
   };
 }

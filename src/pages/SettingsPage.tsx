@@ -1,4 +1,5 @@
 import { METRIC_SOURCES } from "../analytics/provenance";
+import { AthletePanel } from "../components/AthleteSettings";
 import { Connections } from "../components/Connections";
 import { DataState, DateLabel, PageHeading, Panel, SourceTag } from "../components/PageUI";
 import { setDataSource, sourceLabel } from "../data";
@@ -34,6 +35,7 @@ export function SettingsPage() {
               </dl>
             )}
           </Panel>
+          <AthletePanel />
           <Connections />
         </div>
         <div className="space-y-6">
